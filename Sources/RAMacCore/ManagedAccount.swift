@@ -110,7 +110,8 @@ public struct ManagedAccount: Codable, Hashable, Identifiable, Sendable {
             groups = []
         }
         notes = try values.decodeIfPresent(String.self, forKey: .notes) ?? ""
-        createdAt = try values.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        // A missing legacy timestamp must compare the same on load and during import preview.
+        createdAt = try values.decodeIfPresent(Date.self, forKey: .createdAt) ?? .distantPast
         lastUsed = try values.decodeIfPresent(Date.self, forKey: .lastUsed)
         savedPlaceID = try values.decodeIfPresent(String.self, forKey: .savedPlaceID) ?? ""
         savedServer = try values.decodeIfPresent(String.self, forKey: .savedServer) ?? ""

@@ -2303,11 +2303,16 @@ private actor BatchMockFriendRelay: FriendRelayProviding {
     }
 }
 
-private final class MemoryVault: SecretVault, ProfileNoteVault, @unchecked Sendable {
+final class MemoryVault: SecretVault, ProfileNoteVault, @unchecked Sendable {
     private let lock = NSLock()
     private var values: [UUID: String] = [:]
     private var notes: [UUID: String] = [:]
     private var capabilities: [String: String] = [:]
+    private let denyCapabilityWrites: Bool
+
+    init(denyCapabilityWrites: Bool = false) {
+        self.denyCapabilityWrites = denyCapabilityWrites
+    }
 
     func save(_ secret: String, for accountID: UUID) throws {
         lock.lock()
@@ -2328,6 +2333,7 @@ private final class MemoryVault: SecretVault, ProfileNoteVault, @unchecked Senda
     }
 
     func savePrivateServerCapabilities(_ capabilities: [String: String]) throws {
+        if denyCapabilityWrites { throw SecretVaultError.unexpectedStatus(-25308) }
         lock.lock()
         defer { lock.unlock() }
         self.capabilities = capabilities
@@ -2358,7 +2364,7 @@ private final class MemoryVault: SecretVault, ProfileNoteVault, @unchecked Senda
     }
 }
 
-private actor BatchMockAPI: RobloxAPIProviding {
+actor BatchMockAPI: RobloxAPIProviding {
     private var activeTicketRequests = 0
     private var maximumActiveTicketRequests = 0
     private var publicServerRequests = 0
@@ -2421,7 +2427,7 @@ private actor BatchMockAPI: RobloxAPIProviding {
     }
 }
 
-private actor BatchMockLauncher: ParallelRobloxLaunching {
+actor BatchMockLauncher: ParallelRobloxLaunching {
     private let failingAccountID: UUID?
     private let launchDelayNanoseconds: UInt64
     private let launchDelaysByAccountID: [UUID: UInt64]

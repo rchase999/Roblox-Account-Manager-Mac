@@ -58,17 +58,14 @@ public struct MetadataArchiveService: Sendable {
         let safeAccounts = accounts.map { account -> ManagedAccount in
             var safe = account
             safe.notes = ""
-            if !includePrivateLinks,
-               RobloxLaunchURLBuilder.privateLinkCode(from: safe.savedServer) != nil
-                || RobloxLaunchURLBuilder.privateShareCode(from: safe.savedServer) != nil {
-                safe.savedServer = ""
-            }
+            safe.savedServer = includePrivateLinks ? RobloxServerSelection.savedValue(safe.savedServer).persistedValue : ""
             return safe
         }
         let safeSets = launchSets.map { set -> LaunchSet in
-            guard !includePrivateLinks, case .privateServerLink = set.serverStrategy else { return set }
+            guard case .privateServerLink(let value) = set.serverStrategy else { return set }
             var safe = set
-            safe.serverStrategy = .robloxChooses
+            let link = RobloxServerSelection.savedValue(value).persistedValue
+            safe.serverStrategy = includePrivateLinks && !link.isEmpty ? .privateServerLink(link) : .robloxChooses
             return safe
         }
         return try encoder.encode(MetadataArchive(
@@ -84,10 +81,27 @@ public struct MetadataArchiveService: Sendable {
         existingAccounts: [ManagedAccount],
         existingGroups: [String],
         existingExperiences: [ExperienceRecord],
-        existingLaunchSets: [LaunchSet]
+        existingLaunchSets: [LaunchSet],
+        includePrivateLinks: Bool = false
     ) throws -> MetadataImportResult {
+        var archive = try decodeArchive(data)
+        _ = archive.prepareForImport(allowPrivateLinks: includePrivateLinks)
+        return importData(archive, existing: MetadataArchive(
+            accounts: existingAccounts,
+            groups: existingGroups,
+            experiences: existingExperiences,
+            launchSets: existingLaunchSets
+        ), replacingUserIDs: nil)
+    }
+
+    func decodeArchive(_ data: Data) throws -> MetadataArchive {
         guard data.count <= Self.maximumArchiveBytes else { throw ArchiveError.tooLarge }
         let archive = try decoder.decode(MetadataArchive.self, from: data)
+        try validate(archive)
+        return archive
+    }
+
+    func validate(_ archive: MetadataArchive) throws {
         guard archive.formatVersion == 1 else { throw ArchiveError.unsupportedVersion }
         guard archive.accounts.count <= Self.maximumAccounts,
               archive.groups.count <= Self.maximumGroups,
@@ -95,48 +109,64 @@ public struct MetadataArchiveService: Sendable {
               archive.launchSets.count <= Self.maximumLaunchSets else {
             throw ArchiveError.tooManyRecords
         }
-        var importedAccountIDs = Set<UUID>()
-        var importedUserIDs = Set<Int64>()
-        guard archive.accounts.allSatisfy({
-            importedAccountIDs.insert($0.id).inserted
-                && importedUserIDs.insert($0.userID).inserted
-        }) else {
+        try validateAccounts(archive.accounts)
+        guard Set(archive.launchSets.map(\.id)).count == archive.launchSets.count else {
+            throw ArchiveError.duplicateLaunchSet
+        }
+    }
+
+    func validateAccounts(_ accounts: [ManagedAccount]) throws {
+        guard Set(accounts.map(\.id)).count == accounts.count,
+              Set(accounts.map(\.userID)).count == accounts.count else {
             throw ArchiveError.duplicateAccountIdentity
         }
-        var accounts = existingAccounts
+    }
+
+    // A nil selection preserves the original archive API's replace-all behavior.
+    // Migration previews always pass an explicit selection, empty by default.
+    func importData(
+        _ archive: MetadataArchive,
+        existing: MetadataArchive,
+        replacingUserIDs: Set<Int64>?
+    ) -> MetadataImportResult {
+        var accounts = existing.accounts
         var accountIndexByUserID: [Int64: Int] = [:]
-        var accountIDs = Set<UUID>()
         for (index, account) in accounts.enumerated() {
             accountIndexByUserID[account.userID] = accountIndexByUserID[account.userID] ?? index
-            accountIDs.insert(account.id)
         }
         var importedCount = 0
         var accountIDMap: [UUID: UUID] = [:]
         for imported in archive.accounts {
             if let index = accountIndexByUserID[imported.userID] {
-                let id = accounts[index].id
-                let createdAt = accounts[index].createdAt
-                let localNotes = accounts[index].notes
+                let local = accounts[index]
+                accountIDMap[imported.id] = local.id
+                guard replacingUserIDs?.contains(imported.userID) ?? true else { continue }
                 var merged = imported
-                merged.id = id
-                merged.createdAt = createdAt
-                merged.notes = localNotes
+                merged.id = local.id
+                merged.createdAt = local.createdAt
+                merged.notes = local.notes
+                if replacingUserIDs != nil {
+                    merged.lastUsed = local.lastUsed
+                    merged.avatarURLString = local.avatarURLString
+                }
+                if !local.savedServer.isEmpty {
+                    merged.savedServer = local.savedServer
+                    merged.savedPlaceID = local.savedPlaceID
+                }
                 accounts[index] = merged
-                accountIDMap[imported.id] = id
             } else {
                 var newAccount = imported
-                if accountIDs.contains(imported.id) {
-                    newAccount.id = UUID()
-                }
+                // An archive UUID must never pick up an orphaned sign-in or note.
+                newAccount.id = UUID()
+                newAccount.notes = ""
                 accounts.append(newAccount)
                 accountIndexByUserID[newAccount.userID] = accounts.endIndex - 1
-                accountIDs.insert(newAccount.id)
                 accountIDMap[imported.id] = newAccount.id
                 importedCount += 1
             }
         }
 
-        var experiences = Dictionary(existingExperiences.map { ($0.placeID, $0) }) { current, _ in current }
+        var experiences = Dictionary(existing.experiences.map { ($0.placeID, $0) }) { current, _ in current }
         for imported in archive.experiences {
             if let current = experiences[imported.placeID] {
                 var merged = current.lastLaunchedAt >= imported.lastLaunchedAt ? current : imported
@@ -148,8 +178,8 @@ public struct MetadataArchiveService: Sendable {
             }
         }
 
-        var sets = Dictionary(existingLaunchSets.map { ($0.id, $0) }) { current, _ in current }
-        for imported in archive.launchSets {
+        var sets = Dictionary(existing.launchSets.map { ($0.id, $0) }) { current, _ in current }
+        for imported in archive.launchSets where sets[imported.id] == nil {
             var mapped = imported
             mapped.accountIDs = imported.accountIDs.compactMap { accountIDMap[$0] }
             mapped.accountGames = Dictionary(imported.accountGames.compactMap { id, game in
@@ -176,9 +206,14 @@ public struct MetadataArchiveService: Sendable {
         }
         return MetadataImportResult(
             accounts: accounts,
-            groups: ManagedAccount.normalizedGroups(existingGroups + archive.groups + accounts.flatMap(\.groups)),
-            experiences: experiences.values.sorted { $0.lastLaunchedAt > $1.lastLaunchedAt },
-            launchSets: sets.values.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending },
+            groups: ManagedAccount.normalizedGroups(existing.groups + archive.groups + accounts.flatMap(\.groups)),
+            experiences: experiences.values.sorted {
+                $0.lastLaunchedAt == $1.lastLaunchedAt ? $0.placeID < $1.placeID : $0.lastLaunchedAt > $1.lastLaunchedAt
+            },
+            launchSets: sets.values.sorted {
+                let order = $0.name.localizedCaseInsensitiveCompare($1.name)
+                return order == .orderedSame ? $0.id.uuidString < $1.id.uuidString : order == .orderedAscending
+            },
             importedAccountCount: importedCount
         )
     }
@@ -188,6 +223,7 @@ public struct MetadataArchiveService: Sendable {
         case tooLarge
         case tooManyRecords
         case duplicateAccountIdentity
+        case duplicateLaunchSet
 
         public var errorDescription: String? {
             switch self {
@@ -199,6 +235,8 @@ public struct MetadataArchiveService: Sendable {
                 return "This backup contains too many records to import safely."
             case .duplicateAccountIdentity:
                 return "This backup contains duplicate account identities and cannot be imported safely."
+            case .duplicateLaunchSet:
+                return "This backup contains duplicate Launch Sets and cannot be imported safely."
             }
         }
     }

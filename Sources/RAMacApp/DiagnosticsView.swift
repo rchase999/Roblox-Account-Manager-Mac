@@ -33,12 +33,12 @@ struct DiagnosticsView: View {
                         Button("Export Redacted Report") { exportReport(report) }
                     }
                 }
-                Section("Backup and Restore") {
+                ProfileImportSection(store: store)
+                Section("Export Backup") {
                     Text("Normal backups include account details, groups, recent games, favorites, and Launch Sets. They exclude encrypted profile notes, Roblox sign-ins, and private server links. Import keeps the notes and sign-ins already stored in Keychain on this Mac.")
                         .foregroundStyle(.secondary)
                     HStack {
                         Button("Export Backup") { exportBackup(includePrivateLinks: false) }
-                        Button("Import Backup") { importBackup() }
                         Spacer()
                         Button("Export with Private Links…") { showsPrivateExportWarning = true }
                     }
@@ -74,25 +74,6 @@ struct DiagnosticsView: View {
                 suggestedName: "Roblox-Account-Manager-Backup.json"
             )
         } catch { store.notice = .init(title: "Backup was not saved", message: error.localizedDescription) }
-    }
-
-    private func importBackup() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.json]
-        panel.allowsMultipleSelection = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            let values = try url.resourceValues(forKeys: [.fileSizeKey])
-            guard let fileSize = values.fileSize,
-                  fileSize <= MetadataArchiveService.maximumArchiveBytes else {
-                throw MetadataArchiveService.ArchiveError.tooLarge
-            }
-            let count = try store.importMetadata(Data(contentsOf: url))
-            store.notice = .init(
-                title: "Backup imported",
-                message: count == 0 ? "Existing account details were updated. Saved sign-ins and encrypted profile notes were not changed." : "Imported \(count) signed-out account\(count == 1 ? "" : "s"). Saved sign-ins and encrypted profile notes were not changed."
-            )
-        } catch { store.notice = .init(title: "Backup could not be imported", message: error.localizedDescription) }
     }
 
     private func save(data: Data, suggestedName: String) throws {

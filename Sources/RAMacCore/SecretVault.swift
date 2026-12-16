@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Security
 
@@ -7,7 +8,41 @@ public protocol SecretVault: Sendable {
     func delete(for accountID: UUID) throws
     func savePrivateServerCapabilities(_ capabilities: [String: String]) throws
     func readPrivateServerCapabilities() throws -> [String: String]
+    func importPrivateServerCapabilities(_ additions: [String: String], receipt: UUID) throws
 }
+
+enum ImportedCapabilities {
+    static let receiptKey = "private-server:import-receipt"
+
+    static func merge(_ additions: [String: String], receipt: UUID, into values: inout [String: String]) throws {
+        for (key, value) in additions {
+            let parts = key.split(separator: ":", omittingEmptySubsequences: false)
+            guard parts.count == 3, parts[0] == "private-server",
+                  parts[1] == "account" || parts[1] == "launch-set",
+                  UUID(uuidString: String(parts[2])) != nil, values[key] == nil
+            else { throw MetadataImportTransaction.ImportError.changed }
+            values[key] = value
+        }
+        values[receiptKey] = receipt.uuidString
+    }
+}
+
+public extension SecretVault {
+    // For single-owner stores. Shared vaults must merge inside the backing store's lock.
+    func importPrivateServerCapabilities(_ additions: [String: String], receipt: UUID) throws {
+        var values = try readPrivateServerCapabilities()
+        try ImportedCapabilities.merge(additions, receipt: receipt, into: &values)
+        try savePrivateServerCapabilities(values)
+    }
+}
+
+protocol SessionItemAccess {
+    func read(_ account: String) -> (status: OSStatus, data: Data?)
+    func write(_ data: Data, account: String) -> OSStatus
+    func delete(_ account: String) -> OSStatus
+}
+
+extension KeychainItemAccess: SessionItemAccess {}
 
 public protocol ProfileNoteVault: Sendable {
     func saveNote(_ note: String, for accountID: UUID) throws
@@ -63,31 +98,43 @@ public final class KeychainVault: SecretVault, @unchecked Sendable {
     private static let containerAccount = "sessions-v2"
     private static let legacyContainerAccount = "sessions-v1"
     private static let privateServerPrefix = "private-server:"
-    private let access: KeychainItemAccess
-    private let lock = NSLock()
-    private var cachedSessions: [String: String]?
+    private let access: any SessionItemAccess
+    private var skipLegacyContainer = false
 
     public init(service: String = "io.github.rchase999.RobloxAccountManager.session") {
         access = KeychainItemAccess(service: service)
     }
 
-    #if RAM_KEYCHAIN_FIXTURE
-    init(access: KeychainItemAccess) {
+    init(access: any SessionItemAccess) {
         self.access = access
     }
-    #endif
+
+    // All sign-ins and private links share a single Keychain item. Darwin open(2) acquires
+    // the lock across app instances. No secrets are stored in this per-user lock file.
+    private func lockContainer() throws -> Int32 {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(".ramac-sessions-v2.lock")
+        let fd = open(url.path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_EXLOCK, 0o600)
+        guard fd >= 0 else { throw SecretVaultError.unexpectedStatus(errSecNotAvailable) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_nlink == 1,
+              info.st_mode & S_IFMT == S_IFREG else {
+            close(fd)
+            throw SecretVaultError.unexpectedStatus(errSecNotAvailable)
+        }
+        return fd
+    }
 
     public func save(_ secret: String, for accountID: UUID) throws {
-        lock.lock()
-        defer { lock.unlock() }
+        let fd = try lockContainer()
+        defer { close(fd) }
         var sessions = try loadSessionsLocked()
         sessions[accountID.uuidString] = secret
         try saveSessionsLocked(sessions)
     }
 
     public func read(for accountID: UUID) throws -> String? {
-        lock.lock()
-        defer { lock.unlock() }
+        let fd = try lockContainer()
+        defer { close(fd) }
         var sessions = try loadSessionsLocked()
         let account = accountID.uuidString
         if let secret = sessions[account] { return secret }
@@ -106,13 +153,12 @@ public final class KeychainVault: SecretVault, @unchecked Sendable {
     }
 
     public func delete(for accountID: UUID) throws {
-        lock.lock()
-        defer { lock.unlock() }
+        let fd = try lockContainer()
+        defer { close(fd) }
         var sessions = try loadSessionsLocked()
         sessions[accountID.uuidString] = nil
         if sessions.isEmpty {
             try deleteItemLocked(account: Self.containerAccount)
-            cachedSessions = [:]
         } else {
             try saveSessionsLocked(sessions)
         }
@@ -125,35 +171,44 @@ public final class KeychainVault: SecretVault, @unchecked Sendable {
     }
 
     public func savePrivateServerCapabilities(_ capabilities: [String: String]) throws {
-        lock.lock()
-        defer { lock.unlock() }
+        let fd = try lockContainer()
+        defer { close(fd) }
         let previous = try loadSessionsLocked()
-        var sessions = previous.filter { !$0.key.hasPrefix(Self.privateServerPrefix) }
-        sessions.merge(capabilities.filter { $0.key.hasPrefix(Self.privateServerPrefix) }) { _, new in new }
+        func isLink(_ key: String) -> Bool {
+            key.hasPrefix(Self.privateServerPrefix) && key != ImportedCapabilities.receiptKey
+        }
+        var sessions = previous.filter { !isLink($0.key) }
+        sessions.merge(capabilities.filter { isLink($0.key) }) { _, new in new }
         guard sessions != previous else { return }
         try saveSessionsLocked(sessions)
     }
 
     public func readPrivateServerCapabilities() throws -> [String: String] {
-        lock.lock()
-        defer { lock.unlock() }
+        let fd = try lockContainer()
+        defer { close(fd) }
         return try loadSessionsLocked().filter { $0.key.hasPrefix(Self.privateServerPrefix) }
     }
 
+    public func importPrivateServerCapabilities(_ additions: [String: String], receipt: UUID) throws {
+        let fd = try lockContainer()
+        defer { close(fd) }
+        var sessions = try loadSessionsLocked()
+        try ImportedCapabilities.merge(additions, receipt: receipt, into: &sessions)
+        try saveSessionsLocked(sessions)
+    }
+
     private func loadSessionsLocked() throws -> [String: String] {
-        if let cachedSessions { return cachedSessions }
         if let data = try readDataLocked(account: Self.containerAccount) {
             guard let container = try? JSONDecoder().decode(SessionContainer.self, from: data),
                   container.version == 2 else {
                 throw SecretVaultError.invalidData
             }
-            cachedSessions = container.sessions
             return container.sessions
         }
 
+        guard !skipLegacyContainer else { return [:] }
         do {
             guard let legacyData = try readDataLocked(account: Self.legacyContainerAccount) else {
-                cachedSessions = [:]
                 return [:]
             }
             guard let legacy = try? JSONDecoder().decode(SessionContainer.self, from: legacyData),
@@ -168,7 +223,7 @@ public final class KeychainVault: SecretVault, @unchecked Sendable {
             // old item before it can show an approval prompt. Start a fresh,
             // versioned container so adding an account still works. Existing
             // account metadata remains and can be signed in again once.
-            cachedSessions = [:]
+            skipLegacyContainer = true
             return [:]
         }
     }
@@ -179,7 +234,6 @@ public final class KeychainVault: SecretVault, @unchecked Sendable {
         guard status == errSecSuccess else {
             throw SecretVaultError.unexpectedStatus(status)
         }
-        cachedSessions = sessions
     }
 
     private func readItemLocked(account: String) throws -> String? {

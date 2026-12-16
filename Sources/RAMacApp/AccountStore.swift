@@ -224,7 +224,7 @@ final class AccountStore: ObservableObject {
     private var canSaveProtectedData = false
 
     private struct SavedDataRecoveryRequired: LocalizedError {
-        var errorDescription: String? { "Recover the files listed in the startup warning, then reopen the app." }
+        var errorDescription: String? { "Reopen Community before saving. If a recovery warning appears, follow its instructions." }
     }
 
     init(
@@ -287,7 +287,9 @@ final class AccountStore: ObservableObject {
         self.windowLayout = windowLayout ?? WindowLayoutController()
         self.launchMode = launchMode == .modifiedParallel ? .modifiedParallel : .unmodifiedParallel
         load()
-        self.windowLayout.removeAssignmentsForMissingAccounts(validAccountIDs: Set(accounts.map(\.id)))
+        if canSaveProtectedData {
+            self.windowLayout.removeAssignmentsForMissingAccounts(validAccountIDs: Set(accounts.map(\.id)))
+        }
     }
 
     func setLaunchMode(_ mode: RobloxLaunchMode) {
@@ -398,6 +400,7 @@ final class AccountStore: ObservableObject {
     func load() {
         canSaveProtectedData = false
         do {
+            try MetadataImportTransaction(dataDirectory: repository.dataDirectory).recover(vault: vault)
             var storageWarnings: [String] = []
             let loadedAccounts = try repository.loadWithRecovery { account in
                 if try self.profileNoteVault.readNote(for: account.id) == nil {
@@ -578,6 +581,16 @@ final class AccountStore: ObservableObject {
         privateServers: [SavedPrivateServer]
     ) throws {
         try requireWritableProtectedData()
+        try vault.savePrivateServerCapabilities(privateServerCapabilities(
+            accounts: accounts, launchSets: launchSets, privateServers: privateServers
+        ))
+    }
+
+    private func privateServerCapabilities(
+        accounts: [ManagedAccount],
+        launchSets: [LaunchSet],
+        privateServers: [SavedPrivateServer]
+    ) -> [String: String] {
         var capabilities: [String: String] = [:]
         for account in accounts where isPrivateServerLink(account.savedServer) {
             capabilities[privateServerCapabilityKey(kind: "account", id: account.id)] = account.savedServer
@@ -593,7 +606,7 @@ final class AccountStore: ObservableObject {
         for (id, link) in sessionPrivateLinks where isPrivateServerLink(link) {
             capabilities[privateServerCapabilityKey(kind: "session", id: id)] = link
         }
-        try vault.savePrivateServerCapabilities(capabilities)
+        return capabilities
     }
 
     private func requireWritableProtectedData() throws {
@@ -1982,6 +1995,7 @@ final class AccountStore: ObservableObject {
 
     private func saveLibrary(_ records: [ExperienceRecord]) -> Bool {
         do {
+            try requireWritableProtectedData()
             try experienceRepository.save(records)
             experiences = records
             return true
@@ -2024,7 +2038,7 @@ final class AccountStore: ObservableObject {
                 changed = true
             }
         }
-        if changed { try? experienceRepository.save(experiences) }
+        if changed && canSaveProtectedData { try? experienceRepository.save(experiences) }
     }
 
     func findExperience(placeID: Int64) async throws -> ExperienceRecord {
@@ -2057,32 +2071,87 @@ final class AccountStore: ObservableObject {
         )
     }
 
-    func importMetadata(_ data: Data) throws -> Int {
+    struct ImportDraft: Identifiable, Sendable {
+        let id = UUID()
+        let preview: MigrationPreview
+        fileprivate let destination: URL
+        fileprivate let original: MetadataArchive
+        fileprivate let revision: MetadataImportTransaction.Revision
+    }
+
+    private struct ImportNeedsRefresh: LocalizedError {
+        var errorDescription: String? { "Community data changed. Close this preview and review the import again." }
+    }
+
+    func previewImport(from source: MigrationSource) async throws -> ImportDraft {
         try requireWritableProtectedData()
-        let result = try archiveService.importData(
-            data,
-            existingAccounts: accounts,
-            existingGroups: groupNames,
-            existingExperiences: experiences,
-            existingLaunchSets: launchSets
+        let destination = repository.dataDirectory
+        let original = MetadataArchive(
+            accounts: accounts, groups: groupNames, experiences: experiences, launchSets: launchSets
         )
-        for account in result.accounts where !account.notes.isEmpty {
-            try profileNoteVault.saveNote(account.notes, for: account.id)
+        var stored = original
+        stored.accounts = redactedAccounts(accounts)
+        stored.launchSets = redactedLaunchSets(launchSets)
+        let revision: MetadataImportTransaction.Revision
+        do {
+            revision = try await Task.detached(priority: .userInitiated) { [stored] in
+                try MetadataImportTransaction(dataDirectory: destination).revision(matching: stored)
+            }.value
+        } catch {
+            // Don't let an outdated store overwrite the files that failed validation.
+            canSaveProtectedData = false
+            throw error
         }
-        try savePrivateServerCapabilities(
-            accounts: result.accounts,
-            launchSets: result.launchSets,
-            privateServers: privateServers
+        let preview = try await Task.detached(priority: .userInitiated) {
+            try MigrationPreview(source: source, existing: original)
+        }.value
+        return ImportDraft(preview: preview, destination: destination, original: original, revision: revision)
+    }
+
+    func importMetadata(
+        _ draft: ImportDraft,
+        replacingUserIDs: Set<Int64> = [],
+        includePrivateLinks: Bool = false
+    ) async throws -> Int {
+        let result = try await Task.detached(priority: .userInitiated) {
+            try draft.preview.result(replacingUserIDs: replacingUserIDs, includePrivateLinks: includePrivateLinks)
+        }.value
+        try Task.checkCancellation()
+        try requireWritableProtectedData()
+        guard draft.destination == repository.dataDirectory,
+              draft.original.accounts == accounts, draft.original.groups == groupNames,
+              draft.original.experiences == experiences, draft.original.launchSets == launchSets else {
+            throw ImportNeedsRefresh()
+        }
+
+        // Keep the memory check, transaction and publication together on the main actor.
+        let previous = privateServerCapabilities(accounts: accounts, launchSets: launchSets, privateServers: privateServers)
+        let updated = privateServerCapabilities(
+            accounts: result.accounts, launchSets: result.launchSets, privateServers: privateServers
         )
-        try repository.save(redactedAccounts(result.accounts))
-        try repository.saveGroups(result.groups)
-        try experienceRepository.save(result.experiences)
-        try launchSetRepository.save(redactedLaunchSets(result.launchSets))
+        guard previous.allSatisfy({ updated[$0.key] == $0.value }) else { throw ImportNeedsRefresh() }
+        let additions = updated.filter { previous[$0.key] == nil }
+        do {
+            try MetadataImportTransaction(dataDirectory: repository.dataDirectory).commit(
+                expected: draft.revision,
+                accounts: redactedAccounts(result.accounts),
+                groups: result.groups,
+                experiences: result.experiences,
+                launchSets: redactedLaunchSets(result.launchSets),
+                vault: vault,
+                capabilities: additions.isEmpty ? nil : additions
+            )
+        } catch let error as MetadataImportTransaction.ImportError {
+            // The on-disk state may no longer match this store. Don't overwrite it.
+            canSaveProtectedData = false
+            throw error
+        }
         accounts = result.accounts
         groups = result.groups
         experiences = result.experiences
         launchSets = result.launchSets
         for account in accounts where accountHealth[account.id] == nil { accountHealth[account.id] = .unchecked }
+        if selectedID == nil { selectedID = accounts.first?.id }
         return result.importedAccountCount
     }
 
@@ -3024,6 +3093,7 @@ final class AccountStore: ObservableObject {
     }
 
     private func recordExperienceLaunch(placeID: Int64) {
+        guard canSaveProtectedData else { return }
         let now = Date()
         if let index = experiences.firstIndex(where: { $0.placeID == placeID }) {
             experiences[index].lastLaunchedAt = now
