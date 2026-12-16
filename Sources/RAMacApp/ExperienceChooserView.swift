@@ -54,14 +54,15 @@ struct ExperienceChooserButton: View {
         .task(id: placeID) {
             guard let numericID = Int64(placeID), numericID > 0,
                   selectedExperience?.placeID != numericID else { return }
-            if let experience = try? await store.findExperience(placeID: numericID) {
+            if let experience = try? await store.findExperience(placeID: numericID),
+               !Task.isCancelled, Int64(placeID) == numericID {
                 selectedExperience = experience
             }
         }
     }
 
     private var displayedExperience: ExperienceRecord? {
-        if let selectedExperience { return selectedExperience }
+        if let selectedExperience, selectedExperience.placeID == Int64(placeID) { return selectedExperience }
         guard let numericID = Int64(placeID) else { return nil }
         return store.experiences.first(where: { $0.placeID == numericID })
             ?? knownName.map { ExperienceRecord(placeID: numericID, experienceName: $0) }
@@ -76,7 +77,7 @@ struct ExperienceChooserView: View {
     @State private var gameReference = ""
     @State private var foundExperience: ExperienceRecord?
     @State private var lookupMessage: String?
-    @State private var isFinding = false
+    @State private var lookupID: Int64?
 
     var body: some View {
         NavigationStack {
@@ -88,13 +89,18 @@ struct ExperienceChooserView: View {
                         .textFieldStyle(.roundedBorder)
                         .controlSize(.large)
                         .onSubmit { findGame() }
+                        .onChange(of: gameReference) { _ in
+                            lookupID = nil
+                            foundExperience = nil
+                            lookupMessage = nil
+                        }
 
                     HStack {
                         Spacer()
-                        Button(isFinding ? "Finding" : "Find Game") { findGame() }
-                            .disabled(isFinding || RobloxGameReference.placeID(from: gameReference) == nil)
+                        Button(lookupID != nil ? "Finding…" : "Find Game") { findGame() }
+                            .disabled(lookupID != nil || RobloxGameReference.placeID(from: gameReference) == nil)
                     }
-                    if isFinding {
+                    if lookupID != nil {
                         HStack(spacing: 10) {
                             ProgressView().controlSize(.small)
                             Text("Finding this game on Roblox")
@@ -122,6 +128,18 @@ struct ExperienceChooserView: View {
                 }
             }
             .task { await store.refreshExperienceMetadata() }
+            .task(id: lookupID) {
+                guard let id = lookupID else { return }
+                do {
+                    let result = try await store.findExperience(placeID: id)
+                    guard !Task.isCancelled, lookupID == id else { return }
+                    foundExperience = result
+                } catch {
+                    guard !Task.isCancelled, lookupID == id else { return }
+                    lookupMessage = "Roblox could not find that game. Check the link and try again."
+                }
+                lookupID = nil
+            }
             .searchable(text: $search, prompt: "Search recent games")
             .navigationTitle("Choose a Game")
             .toolbar {
@@ -141,15 +159,7 @@ struct ExperienceChooserView: View {
         }
         foundExperience = nil
         lookupMessage = nil
-        isFinding = true
-        Task {
-            do {
-                foundExperience = try await store.findExperience(placeID: placeID)
-            } catch {
-                lookupMessage = "Roblox could not find that game. Check the link and try again."
-            }
-            isFinding = false
-        }
+        lookupID = placeID
     }
 
     private func experienceRow(

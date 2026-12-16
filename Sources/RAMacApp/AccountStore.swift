@@ -374,7 +374,11 @@ final class AccountStore: ObservableObject {
     }
 
     var filteredAccounts: [ManagedAccount] {
-        let needle = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        accountsMatching(search)
+    }
+
+    func accountsMatching(_ query: String) -> [ManagedAccount] {
+        let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let sorted = accounts.sorted {
             $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending
         }
@@ -1947,25 +1951,43 @@ final class AccountStore: ObservableObject {
         await launchBatch(placeText: String(placeID), server: server, requestID: requestID)
     }
 
-    func setExperienceFavorite(_ experience: ExperienceRecord, isFavorite: Bool) {
-        guard let index = experiences.firstIndex(where: { $0.placeID == experience.placeID }) else { return }
-        experiences[index].isFavorite = isFavorite
-        do { try experienceRepository.save(experiences) }
-        catch { notice = Notice(title: "Favorite was not saved", message: error.localizedDescription) }
+    @discardableResult
+    func setExperienceFavorite(_ experience: ExperienceRecord, isFavorite: Bool) -> Bool {
+        guard let index = experiences.firstIndex(where: { $0.placeID == experience.placeID }) else { return false }
+        var updated = experiences
+        updated[index].isFavorite = isFavorite
+        return saveLibrary(updated)
     }
 
-    func addGameToLibrary(_ experience: ExperienceRecord) {
-        if experiences.contains(where: { $0.placeID == experience.placeID }) {
-            setExperienceFavorite(experience, isFavorite: true)
-            return
+    @discardableResult
+    func addGameToLibrary(_ experience: ExperienceRecord) -> Bool {
+        var updated = experiences
+        if let index = updated.firstIndex(where: { $0.placeID == experience.placeID }) {
+            updated[index].isFavorite = true
+            if let name = experience.experienceName { updated[index].experienceName = name }
+            if let url = experience.thumbnailURLString { updated[index].thumbnailURLString = url }
+        } else {
+            var favorite = experience
+            favorite.isFavorite = true
+            updated.append(favorite)
         }
-        var favorite = experience
-        favorite.isFavorite = true
+        return saveLibrary(updated)
+    }
+
+    @discardableResult
+    func removeRecentGames(placeIDs: Set<Int64>) -> Bool {
+        let remaining = experiences.filter { $0.isFavorite || !placeIDs.contains($0.placeID) }
+        return remaining == experiences || saveLibrary(remaining)
+    }
+
+    private func saveLibrary(_ records: [ExperienceRecord]) -> Bool {
         do {
-            try experienceRepository.save(experiences + [favorite])
-            experiences.append(favorite)
+            try experienceRepository.save(records)
+            experiences = records
+            return true
         } catch {
-            notice = Notice(title: "Game could not be saved", message: error.localizedDescription)
+            notice = Notice(title: "Game library could not be saved", message: error.localizedDescription)
+            return false
         }
     }
 
@@ -3005,7 +3027,9 @@ final class AccountStore: ObservableObject {
         let now = Date()
         if let index = experiences.firstIndex(where: { $0.placeID == placeID }) {
             experiences[index].lastLaunchedAt = now
-            experiences[index].launchCount += 1
+            if experiences[index].launchCount < Int.max {
+                experiences[index].launchCount = max(0, experiences[index].launchCount) + 1
+            }
         } else {
             experiences.append(ExperienceRecord(
                 placeID: placeID,

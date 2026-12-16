@@ -69,8 +69,10 @@ public struct RobloxExperienceMetadataClient: ExperienceMetadataProviding, Senda
         let universe: UniverseResponse = try await load(universeURL)
 
         async let game = game(universeID: universe.universeId)
-        async let thumbnail = thumbnail(universeID: universe.universeId)
-        let (resolvedGame, resolvedThumbnail) = try await (game, thumbnail)
+        async let thumbnail = try? thumbnail(universeID: universe.universeId)
+        let resolvedGame = try await game
+        let resolvedThumbnail = await thumbnail
+        try Task.checkCancellation()
 
         return ExperienceMetadata(
             placeID: placeID,

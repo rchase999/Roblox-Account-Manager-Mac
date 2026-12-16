@@ -14,7 +14,13 @@ public enum RobloxGameReference {
               let host = components.host?.lowercased(),
               host == "roblox.com" || host.hasSuffix(".roblox.com") else { return nil }
 
-        let parts = components.path.split(separator: "/", omittingEmptySubsequences: true)
+        var parts = components.path.split(separator: "/")
+        // Roblox also serves localized paths such as /es/games/... and /pt-br/games/...
+        if let prefix = parts.first, prefix.range(
+            of: #"^[A-Za-z]{2}(?:-[A-Za-z]{2,4})?$"#, options: .regularExpression
+        ) != nil {
+            parts.removeFirst()
+        }
         guard parts.count >= 2,
               parts[0].lowercased() == "games",
               let placeID = Int64(parts[1]),

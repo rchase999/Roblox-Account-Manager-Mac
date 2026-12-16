@@ -646,6 +646,57 @@ final class AccountStoreBatchTests: XCTestCase {
         XCTAssertEqual(refreshedRequestCount, 2)
     }
 
+    func testLibraryOrderingUsesNaturalNamesAndStableTies() {
+        let now = Date()
+        let games = [
+            ExperienceRecord(placeID: 3, experienceName: "Game 10", lastLaunchedAt: now, launchCount: 2),
+            ExperienceRecord(placeID: 2, experienceName: "Game 2", lastLaunchedAt: now, launchCount: 2),
+            ExperienceRecord(placeID: 1, experienceName: "Game 1", lastLaunchedAt: .distantPast, launchCount: 8)
+        ]
+        XCTAssertEqual(games.sorted(by: GameLibraryOrder.name.precedes).map(\.id), [1, 2, 3])
+        XCTAssertEqual(games.sorted(by: GameLibraryOrder.recent.precedes).map(\.id), [2, 3, 1])
+        XCTAssertEqual(games.sorted(by: GameLibraryOrder.launches.precedes).map(\.id), [1, 2, 3])
+    }
+
+    func testLibraryEditsPreserveFavoritesAndUnselectedRecentsAcrossReload() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = ExperienceLibraryRepository(fileName: "Experiences.json", dataDirectory: directory)
+        try library.save([
+            ExperienceRecord(placeID: 1, launchCount: 9), ExperienceRecord(placeID: 2), ExperienceRecord(placeID: 3)
+        ])
+        let store = AccountStore(
+            repository: AccountRepository(dataDirectory: directory), vault: MemoryVault(),
+            api: BatchMockAPI(), launcher: BatchMockLauncher(failingAccountID: nil), experienceRepository: library
+        )
+        XCTAssertTrue(store.addGameToLibrary(ExperienceRecord(placeID: 1, experienceName: "New name")))
+        XCTAssertTrue(store.removeRecentGames(placeIDs: [1, 2]))
+        let saved = try library.load()
+        XCTAssertEqual(saved.map(\.id), [1, 3])
+        XCTAssertEqual(saved.first?.experienceName, "New name")
+        XCTAssertEqual(saved.first?.launchCount, 9)
+        XCTAssertEqual(saved.first?.isFavorite, true)
+        XCTAssertEqual(saved, store.experiences)
+    }
+
+    func testFailedLibraryWritesKeepLastSavedSelection() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let library = ExperienceLibraryRepository(fileName: "Experiences.json", dataDirectory: directory)
+        let game = ExperienceRecord(placeID: 7)
+        try library.save([game])
+        let store = AccountStore(
+            repository: AccountRepository(dataDirectory: directory), vault: MemoryVault(),
+            api: BatchMockAPI(), launcher: BatchMockLauncher(failingAccountID: nil), experienceRepository: library
+        )
+        try Data("damaged".utf8).write(to: directory.appendingPathComponent("Experiences.json"))
+        XCTAssertFalse(store.setExperienceFavorite(game, isFavorite: true))
+        XCTAssertFalse(store.removeRecentGames(placeIDs: [7]))
+        XCTAssertFalse(store.addGameToLibrary(ExperienceRecord(placeID: 8)))
+        XCTAssertEqual(store.experiences, [game])
+        XCTAssertNotNil(store.notice)
+    }
+
     func testRecentExperienceStoresResolvedGameNameAndIcon() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("ram-experience-metadata-\(UUID().uuidString)", isDirectory: true)

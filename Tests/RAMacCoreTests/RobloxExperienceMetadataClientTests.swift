@@ -62,6 +62,19 @@ final class RobloxExperienceMetadataClientTests: XCTestCase {
         XCTAssertNil(metadata.thumbnailURLString)
     }
 
+    func testUnavailableThumbnailServiceDoesNotBlockGameLookup() async throws {
+        ExperienceMetadataURLProtocol.handler = { request in
+            switch request.url?.host {
+            case "apis.roblox.com": return Self.response(request, #"{"universeId":99}"#)
+            case "games.roblox.com": return Self.response(request, #"{"data":[{"id":99,"name":"Game"}]}"#)
+            default: return Self.response(request, "unavailable", status: 503)
+            }
+        }
+        let metadata = try await makeClient().metadata(placeID: 55)
+        XCTAssertEqual(metadata.name, "Game")
+        XCTAssertNil(metadata.thumbnailURLString)
+    }
+
     func testExperienceRecordDisplaysOnlyTrustedRobloxIconURLs() {
         XCTAssertNotNil(ExperienceRecord(
             placeID: 1,
