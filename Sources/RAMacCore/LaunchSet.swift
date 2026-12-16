@@ -48,11 +48,34 @@ public struct LaunchSetGame: Codable, Equatable, Sendable {
     public var placeID: Int64
     public var name: String?
     public var privateServerID: UUID?
+    public var needsServerSelection: Bool
 
-    public init(placeID: Int64, name: String? = nil, privateServerID: UUID? = nil) {
+    public init(
+        placeID: Int64, name: String? = nil, privateServerID: UUID? = nil,
+        needsServerSelection: Bool = false
+    ) {
         self.placeID = placeID
         self.name = name
         self.privateServerID = privateServerID
+        self.needsServerSelection = needsServerSelection
+    }
+
+    private enum CodingKeys: String, CodingKey { case placeID, name, privateServerID, needsServerSelection }
+
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        placeID = try values.decode(Int64.self, forKey: .placeID)
+        name = try values.decodeIfPresent(String.self, forKey: .name)
+        privateServerID = try values.decodeIfPresent(UUID.self, forKey: .privateServerID)
+        needsServerSelection = try values.decodeIfPresent(Bool.self, forKey: .needsServerSelection) ?? false
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(placeID, forKey: .placeID)
+        try values.encodeIfPresent(name, forKey: .name)
+        try values.encodeIfPresent(privateServerID, forKey: .privateServerID)
+        if needsServerSelection { try values.encode(true, forKey: .needsServerSelection) }
     }
 
     public static func covers(_ accountIDs: Set<UUID>, games: [UUID: LaunchSetGame]) -> Bool {
@@ -68,6 +91,8 @@ public struct LaunchSet: Codable, Identifiable, Equatable, Sendable {
     public var placeID: Int64
     public var experienceName: String?
     public var serverStrategy: ServerStrategy
+    /// Applies to the shared game only. Each override has its own server choice.
+    public var needsServerSelection: Bool
     public var launchSettings: RobloxLaunchSettings?
     public var windowArrangement: WindowArrangementPolicy
     public var isPinned: Bool
@@ -84,6 +109,7 @@ public struct LaunchSet: Codable, Identifiable, Equatable, Sendable {
         placeID: Int64,
         experienceName: String? = nil,
         serverStrategy: ServerStrategy = .robloxChooses,
+        needsServerSelection: Bool = false,
         launchSettings: RobloxLaunchSettings? = nil,
         windowArrangement: WindowArrangementPolicy = .savedPlacements,
         isPinned: Bool = false,
@@ -99,6 +125,7 @@ public struct LaunchSet: Codable, Identifiable, Equatable, Sendable {
         self.placeID = placeID
         self.experienceName = experienceName
         self.serverStrategy = serverStrategy
+        self.needsServerSelection = needsServerSelection
         self.launchSettings = launchSettings
         self.windowArrangement = windowArrangement
         self.isPinned = isPinned
@@ -134,7 +161,7 @@ public struct LaunchSet: Codable, Identifiable, Equatable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, accountIDs, groupNames, placeID, experienceName, serverStrategy, launchSettings
+        case id, name, accountIDs, groupNames, placeID, experienceName, serverStrategy, needsServerSelection, launchSettings
         case windowArrangement, isPinned, accountGames, accountSettings, createdAt, updatedAt
     }
 
@@ -149,6 +176,7 @@ public struct LaunchSet: Codable, Identifiable, Equatable, Sendable {
         placeID = try values.decode(Int64.self, forKey: .placeID)
         experienceName = try values.decodeIfPresent(String.self, forKey: .experienceName)
         serverStrategy = try values.decodeIfPresent(ServerStrategy.self, forKey: .serverStrategy) ?? .robloxChooses
+        needsServerSelection = try values.decodeIfPresent(Bool.self, forKey: .needsServerSelection) ?? false
         launchSettings = try values.decodeIfPresent(RobloxLaunchSettings.self, forKey: .launchSettings)
         windowArrangement = try values.decodeIfPresent(
             WindowArrangementPolicy.self,
@@ -170,6 +198,7 @@ public struct LaunchSet: Codable, Identifiable, Equatable, Sendable {
         try values.encode(placeID, forKey: .placeID)
         try values.encodeIfPresent(experienceName, forKey: .experienceName)
         try values.encode(serverStrategy, forKey: .serverStrategy)
+        if needsServerSelection { try values.encode(true, forKey: .needsServerSelection) }
         try values.encodeIfPresent(launchSettings, forKey: .launchSettings)
         try values.encode(windowArrangement, forKey: .windowArrangement)
         try values.encode(isPinned, forKey: .isPinned)

@@ -33,6 +33,35 @@ public struct MetadataImportResult: Equatable, Sendable {
     public let importedAccountCount: Int
 }
 
+extension LaunchSet {
+    /// Keep the need for a server choice when private details cannot travel.
+    /// A private library ID is local even when the user opts into portable links.
+    mutating func prepareServersForTransfer(allowPrivateLinks: Bool) -> (hasLink: Bool, missing: Int) {
+        var hasLink = false
+        if case .privateServerLink(let value) = serverStrategy {
+            let link = RobloxServerSelection.savedValue(value).persistedValue
+            if allowPrivateLinks && !link.isEmpty {
+                serverStrategy = .privateServerLink(link)
+                hasLink = true
+            } else {
+                serverStrategy = .robloxChooses
+                needsServerSelection = true
+            }
+        }
+        var missing = needsServerSelection ? 1 : 0
+        for (id, game) in accountGames {
+            if game.privateServerID != nil {
+                // The private-server picker uses the library label as the game name.
+                accountGames[id] = LaunchSetGame(placeID: game.placeID, needsServerSelection: true)
+                missing += 1
+            } else if game.needsServerSelection {
+                missing += 1
+            }
+        }
+        return (hasLink, missing)
+    }
+}
+
 public struct MetadataArchiveService: Sendable {
     public static let maximumArchiveBytes = 10 * 1024 * 1024
     private static let maximumAccounts = 10_000
@@ -63,10 +92,8 @@ public struct MetadataArchiveService: Sendable {
             return safe
         }
         let safeSets = launchSets.map { set -> LaunchSet in
-            guard case .privateServerLink(let value) = set.serverStrategy else { return set }
             var safe = set
-            let link = RobloxServerSelection.savedValue(value).persistedValue
-            safe.serverStrategy = includePrivateLinks && !link.isEmpty ? .privateServerLink(link) : .robloxChooses
+            _ = safe.prepareServersForTransfer(allowPrivateLinks: includePrivateLinks)
             return safe
         }
         return try encoder.encode(MetadataArchive(

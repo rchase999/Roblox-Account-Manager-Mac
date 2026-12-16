@@ -47,7 +47,7 @@ struct DiagnosticsView: View {
             .formStyle(.grouped)
             .navigationTitle("Diagnostics and Backup")
         }
-        .frame(minWidth: 720, minHeight: 620)
+        .frame(minWidth: 620, minHeight: 420)
         .confirmationDialog("Include private server links?", isPresented: $showsPrivateExportWarning) {
             Button("Export with Private Links", role: .destructive) { exportBackup(includePrivateLinks: true) }
             Button("Cancel", role: .cancel) {}

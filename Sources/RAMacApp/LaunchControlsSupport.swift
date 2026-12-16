@@ -63,7 +63,7 @@ struct LaunchSettingsControls: View {
                     Text("Choose Quality").tag(RobloxGraphicsSetting.manual)
                 }
                 .labelsHidden()
-                .frame(width: 190, alignment: .trailing)
+                .frame(maxWidth: 190, alignment: .trailing)
                 .accessibilityLabel("Graphics setting")
             }
 
@@ -72,7 +72,7 @@ struct LaunchSettingsControls: View {
                     Text("Graphics quality")
                     Spacer(minLength: 24)
                     Slider(value: graphicsQuality, in: 1...10, step: 1)
-                        .frame(width: 150)
+                        .frame(minWidth: 80, maxWidth: 150)
                         .accessibilityLabel("Graphics quality")
                         .accessibilityValue("\(settings.graphicsQuality) of 10")
                     Text("\(settings.graphicsQuality) of 10")
@@ -89,7 +89,7 @@ struct LaunchSettingsControls: View {
                     Text("Choose Volume").tag(true)
                 }
                 .labelsHidden()
-                .frame(width: 190, alignment: .trailing)
+                .frame(maxWidth: 190, alignment: .trailing)
                 .accessibilityLabel("Volume setting")
             }
 
@@ -98,7 +98,7 @@ struct LaunchSettingsControls: View {
                     Text("Volume level")
                     Spacer(minLength: 24)
                     Slider(value: $settings.volume, in: 0...1, step: 0.05)
-                        .frame(width: 150)
+                        .frame(minWidth: 80, maxWidth: 150)
                         .accessibilityLabel("Volume level")
                         .accessibilityValue("\(volumePercent) percent")
                     Text("\(volumePercent)%")
@@ -201,7 +201,7 @@ struct LaunchClientNotice: View {
     @State private var showsDetails = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 12) {
+        AdaptivePanelRow(horizontalThreshold: isModified ? 660 : 420, spacing: 10, alignment: .top) { _ in
             VStack(alignment: .leading, spacing: 3) {
                 Text(isModified ? "Modified-copy fallback is active" : "Unchanged Roblox copies")
                     .fontWeight(.semibold)
@@ -209,7 +209,7 @@ struct LaunchClientNotice: View {
                 Text(summary)
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 

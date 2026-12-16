@@ -54,7 +54,7 @@ struct LicenseNoticeView: View {
                 }
             }
         }
-        .frame(width: 760, height: 680)
+        .adaptiveSheet(width: 760, height: 680)
     }
 
     private var releaseVersion: String {

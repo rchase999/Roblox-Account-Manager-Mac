@@ -192,6 +192,8 @@ final class MetadataImportTransactionTests: XCTestCase {
         let expected = try tx.revision(matching: local)
         let link = "https://www.roblox.com/games/1?privateServerLinkCode=synthetic"
         var update = archive(2)
+        update.launchSets[0].needsServerSelection = true
+        update.launchSets[0].accountGames[update.accounts[0].id] = LaunchSetGame(placeID: 3, needsServerSelection: true)
         update.accounts[0].savedServer = link
         XCTAssertThrowsError(try tx.commit(expected: expected, archive: update) { _ in })
         let key = "private-server:account:" + update.accounts[0].id.uuidString
@@ -220,6 +222,8 @@ final class MetadataImportTransactionTests: XCTestCase {
         try restart.recover(vault: vault)
         XCTAssertEqual(try snapshot(copy), try snapshot(root))
         XCTAssertNoThrow(try restart.revision(matching: update))
+        let stored = try LaunchSetRepository(fileName: "LaunchSets.json", dataDirectory: copy).load()
+        XCTAssertEqual(stored, update.launchSets)
     }
 
     private enum FixtureError: Error { case failed }

@@ -156,14 +156,9 @@ extension MetadataArchive {
             if !value.isEmpty { accounts[index].savedServer = portableLink(value) ?? "" }
         }
         for index in launchSets.indices {
-            if case .privateServerLink(let value) = launchSets[index].serverStrategy {
-                launchSets[index].serverStrategy = portableLink(value).map(ServerStrategy.privateServerLink)
-                    ?? .robloxChooses
-            }
-            for (id, game) in launchSets[index].accountGames where game.privateServerID != nil {
-                launchSets[index].accountGames[id]?.privateServerID = nil
-                dropped += 1
-            }
+            let summary = launchSets[index].prepareServersForTransfer(allowPrivateLinks: allowPrivateLinks)
+            hasLinks = hasLinks || summary.hasLink
+            dropped += summary.missing
         }
         return (hasLinks, dropped)
     }

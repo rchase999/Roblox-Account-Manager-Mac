@@ -90,6 +90,7 @@ final class MigrationPreviewTests: XCTestCase {
         XCTAssertEqual(result.groups, ["TEAM", "Two"])
         XCTAssertEqual(result.experiences.first?.isFavorite, true)
         XCTAssertEqual(result.launchSets.first?.serverStrategy, .robloxChooses)
+        XCTAssertEqual(result.launchSets.first?.needsServerSelection, true)
         XCTAssertEqual(result.launchSets.first?.accountIDs, [account.id])
         XCTAssertEqual(Set(try fileManager.contentsOfDirectory(atPath: dir.path)), Set(files.keys))
         for (name, data) in files { XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent(name)), data) }
@@ -167,11 +168,61 @@ final class MigrationPreviewTests: XCTestCase {
         let redacted = try preview.result()
         XCTAssertTrue(redacted.accounts.allSatisfy { $0.savedServer.isEmpty })
         XCTAssertTrue(redacted.launchSets.allSatisfy { $0.serverStrategy == .robloxChooses })
+        XCTAssertTrue(redacted.launchSets.allSatisfy(\.needsServerSelection))
         let allowed = try preview.result(includePrivateLinks: true)
         XCTAssertEqual(allowed.accounts.map(\.savedServer), [link, ""])
         XCTAssertEqual(allowed.launchSets.map(\.serverStrategy), [.privateServerLink(link), .robloxChooses])
+        XCTAssertEqual(allowed.launchSets.map(\.needsServerSelection), [false, true])
         let importedGame = try XCTUnwrap(allowed.launchSets.first?.accountGames.values.first)
         XCTAssertNil(importedGame.privateServerID)
+        XCTAssertTrue(importedGame.needsServerSelection)
+    }
+
+    func testTransferKeepsMissingServerChoicesWithoutLeakingLocalLibraryAndPreservesRepairs() throws {
+        let local = ManagedAccount(userID: 12, username: "a", displayName: "A")
+        var source = local
+        source.id = UUID()
+        let other = ManagedAccount(userID: 13, username: "b", displayName: "B")
+        let serverID = UUID()
+        let set = LaunchSet(
+            name: "Weekend", accountIDs: [source.id, other.id], placeID: 1,
+            serverStrategy: .privateServerLink(link),
+            accountGames: [source.id: LaunchSetGame(placeID: 3, name: "Local label", privateServerID: serverID)]
+        )
+        let service = MetadataArchiveService()
+        for exportLinks in [false, true] {
+            let data = try service.exportData(
+                accounts: [source, other], groups: [], experiences: [], launchSets: [set], includePrivateLinks: exportLinks
+            )
+            let text = String(decoding: data, as: UTF8.self)
+            XCTAssertFalse(text.contains(serverID.uuidString))
+            XCTAssertFalse(text.contains("Local label"))
+            XCTAssertEqual(text.contains("synthetic"), exportLinks)
+            let preview = try MigrationPreview(
+                source: .data(data),
+                existing: MetadataArchive(accounts: [local], groups: [], experiences: [], launchSets: [])
+            )
+            XCTAssertEqual(preview.unsupportedServerCount, exportLinks ? 1 : 2)
+            XCTAssertEqual(preview.hasPrivateLinks, exportLinks)
+            XCTAssertEqual(try preview.result(includePrivateLinks: true).launchSets.first?.needsServerSelection, !exportLinks)
+            let result = try preview.result()
+            var imported = try XCTUnwrap(result.launchSets.first)
+            XCTAssertTrue(imported.needsServerSelection)
+            XCTAssertEqual(imported.accountGames, [local.id: LaunchSetGame(placeID: 3, needsServerSelection: true)])
+
+            let next = try service.exportData(
+                accounts: result.accounts, groups: [], experiences: [], launchSets: [imported], includePrivateLinks: true
+            )
+            let repeated = try MigrationPreview(source: .data(next), existing: empty)
+            XCTAssertEqual(repeated.unsupportedServerCount, 2)
+            XCTAssertTrue(try XCTUnwrap(repeated.result().launchSets.first).needsServerSelection)
+
+            imported.needsServerSelection = false
+            imported.accountGames[local.id] = LaunchSetGame(placeID: 3, privateServerID: UUID())
+            let repaired = MetadataArchive(accounts: result.accounts, groups: [], experiences: [], launchSets: [imported])
+            let unchanged = try MigrationPreview(source: .data(data), existing: repaired).result()
+            XCTAssertEqual(unchanged.launchSets, [imported])
+        }
     }
 
     func testSourceRecheckDetectsChangedBytesAndNewlyCreatedFiles() throws {

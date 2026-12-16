@@ -3,6 +3,7 @@ import SwiftUI
 
 struct BatchLaunchBar: View {
     @ObservedObject var store: AccountStore
+    @Environment(\.appWindowSize) private var windowSize
     @Binding var placeID: String
     @Binding var serverSelection: RobloxServerSelection
     let onRequestModifiedFallback: () -> Void
@@ -112,14 +113,14 @@ struct BatchLaunchBar: View {
             }
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity, alignment: .top)
-            .padding(.horizontal, 28)
+            .padding(.horizontal, AppGeometry.detailInset(for: windowSize))
             .padding(.vertical, 20)
         }
         .navigationTitle("Launch Multiple Accounts")
         .safeAreaInset(edge: .bottom, spacing: 0) {
             launchRow
                 .frame(maxWidth: 760)
-                .padding(.horizontal, 28)
+                .padding(.horizontal, AppGeometry.detailInset(for: windowSize))
                 .padding(.vertical, 12)
                 .frame(maxWidth: .infinity)
                 .background(.bar)
@@ -144,7 +145,7 @@ struct BatchLaunchBar: View {
                         }
                     }
                 }
-                .frame(width: 680, height: 560)
+                .adaptiveSheet(width: 680, height: 560)
             }
         }
     }
@@ -191,27 +192,34 @@ struct BatchLaunchBar: View {
     }
 
     private var launchRow: some View {
-        HStack(spacing: 12) {
+        AdaptivePanelRow(horizontalThreshold: 540) { _ in
             if let batchLaunchSummary {
                 Text(batchLaunchSummary)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer()
-            Button("Save as Launch Set…") {
-                launchSetName = ""
-                pinsLaunchSet = false
-                showsSaveLaunchSet = true
+            HStack(spacing: 12) {
+                Spacer(minLength: 0)
+                launchActions
             }
-            Button(store.isBatchLaunching ? "Starting…" : buttonTitle) {
-                Task { await store.launchBatch(placeText: placeID, server: serverSelection) }
-            }
-            .buttonStyle(.borderedProminent)
-            .disabled(selectedAccounts.contains {
-                store.batchStates[$0.id]?.healthMessage != nil && store.accountHealth[$0.id]?.needsSignIn == true
-            })
         }
         .disabled(store.isBusyWithRoblox || !hasGames)
+    }
+
+    @ViewBuilder
+    private var launchActions: some View {
+        Button("Save as Launch Set…") {
+            launchSetName = ""
+            pinsLaunchSet = false
+            showsSaveLaunchSet = true
+        }
+        Button(store.isBatchLaunching ? "Starting…" : buttonTitle) {
+            Task { await store.launchBatch(placeText: placeID, server: serverSelection) }
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(selectedAccounts.contains {
+            store.batchStates[$0.id]?.healthMessage != nil && store.accountHealth[$0.id]?.needsSignIn == true
+        })
     }
 
     private var saveLaunchSetSheet: some View {

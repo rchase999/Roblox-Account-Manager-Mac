@@ -111,7 +111,7 @@ struct AccountWebsiteWindow: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(minWidth: 900, minHeight: 650)
+        .frame(minWidth: 760, minHeight: 480)
         .robloxUpdateRecovery(store)
     }
 

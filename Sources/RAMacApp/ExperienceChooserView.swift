@@ -148,7 +148,7 @@ struct ExperienceChooserView: View {
                 }
             }
         }
-        .frame(width: 660, height: 540)
+        .adaptiveSheet(width: 660, height: 540)
     }
 
     private func findGame() {

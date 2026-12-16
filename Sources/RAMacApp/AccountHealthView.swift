@@ -7,23 +7,30 @@ struct AccountHealthRow: View {
     @State private var showsSignIn = false
 
     var body: some View {
-        HStack(spacing: 10) {
+        AdaptivePanelRow(horizontalThreshold: 440, spacing: 8) { compact in
             Label(statusText, systemImage: statusSymbol)
                 .foregroundStyle(statusColor)
                 .accessibilityLabel("Account status: \(statusText)")
-            Spacer()
-            Button(health == .networkUnavailable || health == .keychainUnavailable ? "Retry Check" : "Check Account") {
-                Task { await store.checkAccount(account) }
-            }
-            .disabled(isChecking)
-            .accessibilityLabel("Check sign-in for @\(account.username)")
-            if health.needsSignIn {
-                Button("Sign In Again") { showsSignIn = true }
-                    .accessibilityLabel("Sign in again as @\(account.username)")
+            if !compact { Spacer(minLength: 0) }
+            HStack {
+                signInControls
             }
         }
         .sheet(isPresented: $showsSignIn) {
             AccountReauthenticationView(store: store, account: account)
+        }
+    }
+
+    @ViewBuilder
+    private var signInControls: some View {
+        Button(health == .networkUnavailable || health == .keychainUnavailable ? "Retry Check" : "Check Account") {
+            Task { await store.checkAccount(account) }
+        }
+        .disabled(isChecking)
+        .accessibilityLabel("Check sign-in for @\(account.username)")
+        if health.needsSignIn {
+            Button("Sign In Again") { showsSignIn = true }
+                .accessibilityLabel("Sign in again as @\(account.username)")
         }
     }
 
@@ -130,7 +137,7 @@ struct AccountReauthenticationView: View {
                 }
             }
         }
-        .frame(minWidth: 820, minHeight: 620)
+        .adaptiveSheet(width: 820, height: 620)
         .onDisappear { saveTask?.cancel() }
         .onReceive(Timer.publish(every: 1, on: .main, in: .common).autoconnect()) { _ in
             browser.updateSessionState()

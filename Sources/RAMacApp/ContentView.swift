@@ -56,7 +56,7 @@ struct ContentView: View {
                     openWindow(id: "joinable-players")
                 } label: {
                     Label("Find Players", systemImage: "person.2")
-                        .labelStyle(.titleAndIcon)
+                        .labelStyle(WindowToolbarLabelStyle())
                 }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
                 .help("Find players that your saved accounts can join")
@@ -65,7 +65,7 @@ struct ContentView: View {
                     openWindow(id: "launch-sets")
                 } label: {
                     Label("Launch Sets", systemImage: "square.stack.3d.up")
-                        .labelStyle(.titleAndIcon)
+                        .labelStyle(WindowToolbarLabelStyle())
                 }
                 .help("Open saved account and game combinations")
 
@@ -73,7 +73,7 @@ struct ContentView: View {
                     openWindow(id: "window-layout")
                 } label: {
                     Label("Launch Defaults", systemImage: "slider.horizontal.3")
-                        .labelStyle(.titleAndIcon)
+                        .labelStyle(WindowToolbarLabelStyle())
                 }
                 .keyboardShortcut("l", modifiers: [.command, .shift])
                 .help("Set graphics, sound, and window placement for Roblox launches")
@@ -82,7 +82,7 @@ struct ContentView: View {
                     openWindow(id: "feedback")
                 } label: {
                     Label("Feedback", systemImage: "text.bubble")
-                        .labelStyle(.titleAndIcon)
+                        .labelStyle(WindowToolbarLabelStyle())
                 }
                 .help("Send feedback about the app")
 
@@ -282,6 +282,7 @@ struct ContentView: View {
             }
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
+            .frame(minHeight: 96)
 
             if store.robloxUpdateRecovery == nil {
                 PlayerStatusView(store: store)
@@ -326,8 +327,9 @@ struct ContentView: View {
                 Label(selectedGroupFilter ?? "All Accounts", systemImage: "folder")
             }
             .menuStyle(.borderlessButton)
-            .fixedSize()
-            Spacer()
+            .lineLimit(1)
+            .help(selectedGroupFilter ?? "All Accounts")
+            Spacer(minLength: 0)
         }
         .padding(.horizontal, AppGeometry.windowEdgeControlInset)
         .padding(.vertical, AppGeometry.compactInset)
@@ -358,7 +360,7 @@ struct ContentView: View {
                 }
             }
 
-            HStack(spacing: 10) {
+            HStack(spacing: 6) {
                 Menu("Select Group") {
                     ForEach(store.groupNames, id: \.self) { group in
                         Button(store.isBatchGroupSelected(group) ? "Clear \(group)" : "Select \(group)") {
@@ -377,6 +379,7 @@ struct ContentView: View {
                 }
                 .disabled(store.isWorking || store.isBatchLaunching || store.isOpeningSelectedApps)
             }
+            .controlSize(.small)
 
             if !store.runningAccountIDs.isEmpty || !store.lastBatchResults.isEmpty {
                 HStack(spacing: 10) {
@@ -457,7 +460,7 @@ struct ContentView: View {
                 .controlSize(.large)
         }
         .frame(maxWidth: 360)
-        .padding(40)
+        .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

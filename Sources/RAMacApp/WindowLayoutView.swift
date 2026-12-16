@@ -20,7 +20,7 @@ struct InlineWindowArrangementEditor: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top, spacing: 16) {
+            AdaptivePanelRow(horizontalThreshold: 510, spacing: 10, alignment: .top) { compact in
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Window arrangement")
                         .fontWeight(.medium)
@@ -29,7 +29,7 @@ struct InlineWindowArrangementEditor: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer(minLength: 12)
+                if !compact { Spacer(minLength: 12) }
                 HStack(spacing: 8) {
                     if !assignments.isEmpty {
                         Button("Clear Placements") {
@@ -93,9 +93,9 @@ struct InlineWindowArrangementEditor: View {
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, minHeight: 120)
             } else {
-                HStack(alignment: .top, spacing: 12) {
+                AdaptivePanelRow(horizontalThreshold: 580, spacing: 12, alignment: .top) { compact in
                     profileShelf
-                        .frame(width: 210, height: 365)
+                        .frame(width: compact ? nil : 210, height: compact ? 164 : 365)
 
                     VStack(spacing: 12) {
                         if controller.displays.isEmpty {
@@ -303,6 +303,7 @@ struct WindowLayoutView: View {
         } detail: {
             monitorWorkspace
         }
+        .frame(minWidth: 760, minHeight: 460)
         .navigationTitle("Launch Defaults")
         .onAppear {
             controller.refreshDisplays()

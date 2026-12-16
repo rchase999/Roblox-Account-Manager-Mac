@@ -31,13 +31,13 @@ struct JoinablePlayersView: View {
                 emptyState(emptyMessage, symbol: "person.2.slash")
             } else {
                 HSplitView {
-                    playerTable.frame(minWidth: 560)
-                    detail.frame(minWidth: 390, idealWidth: 450)
+                    playerTable.frame(minWidth: 400, idealWidth: 560)
+                    detail.frame(minWidth: 360, idealWidth: 450)
                 }
             }
         }
         .navigationTitle("Joinable Players")
-        .frame(minWidth: 1040, minHeight: 650)
+        .frame(minWidth: 800, minHeight: 480)
         .robloxUpdateRecovery(store)
         .onAppear { loadLaunchSetAccounts() }
         .onChange(of: store.launchSetPlayerAccounts) { ids in

@@ -46,6 +46,26 @@ final class MetadataArchiveTests: XCTestCase {
         XCTAssertFalse(text.contains(".ROBLOSECURITY"))
         XCTAssertFalse(text.localizedCaseInsensitiveContains("authentication-ticket"))
         XCTAssertFalse(text.contains("private profile note"))
+        let archive = try JSONDecoder().decode(MetadataArchive.self, from: data)
+        XCTAssertTrue(try XCTUnwrap(archive.launchSets.first).needsServerSelection)
+    }
+
+    func testLegacyAutomaticAndPrivateChoicesDecodeWithoutRepairFlags() throws {
+        let accountID = UUID()
+        let serverID = UUID()
+        let data = Data("""
+        [{"id":"\(UUID())","name":"Public","placeID":1,"createdAt":0,"updatedAt":0,
+        "accountGames":["\(accountID)",{"placeID":2}]},
+        {"id":"\(UUID())","name":"Private","placeID":1,"createdAt":0,"updatedAt":0,
+        "accountGames":["\(accountID)",{"placeID":3,"privateServerID":"\(serverID)"}]}]
+        """.utf8)
+        let sets = try JSONDecoder().decode([LaunchSet].self, from: data)
+        XCTAssertTrue(sets.allSatisfy { !$0.needsServerSelection })
+        XCTAssertEqual(sets[0].accountGames[accountID], LaunchSetGame(placeID: 2))
+        XCTAssertEqual(sets[1].accountGames[accountID], LaunchSetGame(placeID: 3, privateServerID: serverID))
+        let encoded = try JSONEncoder().encode(sets)
+        XCTAssertFalse(String(decoding: encoded, as: UTF8.self).contains("needsServerSelection"))
+        XCTAssertEqual(try JSONDecoder().decode([LaunchSet].self, from: encoded), sets)
     }
 
     func testImportMatchesExistingAccountByRobloxUserIDAndKeepsLocalID() throws {

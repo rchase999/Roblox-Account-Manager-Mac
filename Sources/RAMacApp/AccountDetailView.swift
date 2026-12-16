@@ -9,6 +9,7 @@ struct AccountDetailView: View {
 
     @Environment(\.openWindow) private var openWindow
     @ObservedObject var store: AccountStore
+    @Environment(\.appWindowSize) private var windowSize
     let account: ManagedAccount
     let showsLaunchBar: Bool
     let onRequestModifiedFallback: () -> Void
@@ -52,7 +53,7 @@ struct AccountDetailView: View {
             }
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity, alignment: .top)
-            .padding(.horizontal, 28)
+            .padding(.horizontal, AppGeometry.detailInset(for: windowSize))
             .padding(.vertical, 20)
         }
         .navigationTitle(draft.title)
@@ -256,18 +257,21 @@ struct AccountDetailView: View {
 
                 Divider()
 
-                HStack {
+                AdaptivePanelRow(horizontalThreshold: 420) { compact in
                     Menu("Open Roblox Website") {
                         Button("Home") { openWebsite(.home) }
                         Button("My Profile") { openWebsite(.profile) }
                         Button("Settings") { openWebsite(.settings) }
                         Button("Security") { openWebsite(.security) }
                     }
-                    Button("Account Details…") { showsAccountSettings = true }
-                    Spacer()
-                    Button("Save Profile") { store.update(draft) }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!profileHasChanges)
+                    if !compact { Spacer(minLength: 0) }
+                    HStack {
+                        Button("Account Details…") { showsAccountSettings = true }
+                        if compact { Spacer() }
+                        Button("Save Profile") { store.update(draft) }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(!profileHasChanges)
+                    }
                 }
                 .padding(.vertical, 8)
             }
@@ -337,6 +341,7 @@ struct AccountDetailView: View {
         HStack {
             Text(launchSummary)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer()
             if store.isRunning(account) {
                 Button(store.isWorking ? "Stopping" : "Stop Roblox", role: .destructive) {
@@ -378,7 +383,7 @@ struct AccountDetailView: View {
                 }
             }
         }
-        .frame(width: 560, height: 400)
+        .adaptiveSheet(width: 560, height: 400)
     }
 
     private var profileHasChanges: Bool {

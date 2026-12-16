@@ -20,7 +20,7 @@ struct LaunchSetsView: View {
                 )) { launchSet in
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
-                            Text(launchSet.name).fontWeight(.medium)
+                            Text(launchSet.name).fontWeight(.medium).lineLimit(2)
                             if launchSet.isPinned {
                                 Image(systemName: "pin.fill")
                                     .foregroundStyle(.secondary)
@@ -28,6 +28,7 @@ struct LaunchSetsView: View {
                             }
                         }
                         Text(gameSummary(for: launchSet))
+                            .lineLimit(2)
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Text("\(resolvedAccountLabel(for: launchSet)) · \(arrangementTitle(for: launchSet.windowArrangement))")
@@ -92,7 +93,7 @@ struct LaunchSetsView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(minWidth: 900, minHeight: 600)
+        .frame(minWidth: 760, minHeight: 480)
         .robloxUpdateRecovery(store)
         .onChange(of: selectedID) { id in
             guard let id else {
@@ -165,6 +166,10 @@ struct LaunchSetsView: View {
         let accounts = resolvedAccounts(for: launchSet)
         let overrides = accounts.compactMap { launchSet.accountGames[$0.id] }.filter { $0.placeID > 0 }
         let usesSharedGame = overrides.count < accounts.count && launchSet.placeID > 0
+        if (usesSharedGame && launchSet.needsSharedServerChoice)
+            || overrides.contains(where: { $0.needsServerChoice(in: store.privateServers) }) {
+            return "Server selection needed"
+        }
         var places = Set(overrides.map(\.placeID))
         if usesSharedGame { places.insert(launchSet.placeID) }
         if places.count > 1 { return "\(places.count) games" }
@@ -210,7 +215,10 @@ private struct LaunchSetEditor: View {
         self.onRun = onRun
         self.onSave = onSave
         _placeText = State(initialValue: draft.wrappedValue.placeID > 0 ? String(draft.wrappedValue.placeID) : "")
-        if case .privateServerLink(let link) = draft.wrappedValue.serverStrategy {
+        if draft.wrappedValue.needsSharedServerChoice {
+            _strategyKind = State(initialValue: "missing")
+            _privateLink = State(initialValue: "")
+        } else if case .privateServerLink(let link) = draft.wrappedValue.serverStrategy {
             _strategyKind = State(initialValue: "private")
             _privateLink = State(initialValue: link)
         } else {
@@ -224,6 +232,11 @@ private struct LaunchSetEditor: View {
             Section {
                 Text("Choose one game for everyone or set a game for each account in Per-Account Options.")
                     .foregroundStyle(.secondary)
+            }
+            if let reviewID, store.batchReviewID == reviewID {
+                Section("Account Results") {
+                    BatchReadinessView(store: store, expectedID: reviewID)
+                }
             }
             Section("Launch Set") {
                 TextField("Name", text: $draft.name)
@@ -242,10 +255,18 @@ private struct LaunchSetEditor: View {
                     Button("Clear Shared Game") { gamePlaceID.wrappedValue = "" }
                 }
                 if usesSharedGame {
+                    if strategyKind == "missing" {
+                        Label("Private server unavailable. Choose a shared server before launching.", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Picker("Shared Server", selection: $strategyKind) {
-                        Text("Let Roblox choose").tag("automatic")
-                        Text("Browse public servers when run").tag("browse")
-                        Text("Choose a player when run").tag("player")
+                        if strategyKind == "missing" {
+                            Text("Choose a server…").tag("missing").disabled(true)
+                        }
+                        Text("Public server chosen by Roblox").tag("automatic")
+                        Text("Browse public servers").tag("browse")
+                        Text("Choose a player").tag("player")
                         Text("Use a private server link").tag("private")
                     }
                 }
@@ -258,6 +279,7 @@ private struct LaunchSetEditor: View {
                                     privateLink = server.link
                                     gamePlaceID.wrappedValue = String(server.placeID)
                                 }
+                                .disabled(RobloxServerSelection.savedValue(server.link).persistedValue.isEmpty)
                             }
                         }
                     }
@@ -299,11 +321,17 @@ private struct LaunchSetEditor: View {
             }
             if !resolvedAccounts.isEmpty {
                 Section {
+                    if resolvedAccounts.contains(where: { draft.accountGames[$0.id]?.needsServerChoice(in: store.privateServers) == true }) {
+                        Label("Choose missing servers in Per-Account Options.", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     FullWidthDisclosure("Per-Account Options") {
                         AccountLaunchOptions(
                             store: store, accounts: resolvedAccounts, hasSharedGame: sharedPlaceID > 0,
                             defaults: draft.launchSettings ?? store.launchSettings,
-                            games: $draft.accountGames, settings: $draft.accountSettings
+                            games: $draft.accountGames, settings: $draft.accountSettings,
+                            sharedServerNeedsChoice: strategyKind == "missing"
                         )
                     }
                     if usesSharedGame && strategyKind == "player" && hasAccountGames {
@@ -334,18 +362,13 @@ private struct LaunchSetEditor: View {
         .onChange(of: strategyKind) { _ in launchTargetChanged() }
         .onChange(of: privateLink) { _ in launchTargetChanged() }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
-                if let reviewID {
-                    BatchReadinessView(store: store, expectedID: reviewID)
-                }
-                HStack(spacing: 12) {
-                    Spacer()
-                    Button("Save Changes") { applyFields(); onSave() }
-                        .disabled(!isValid)
-                    Button("Run Launch Set") { applyFields(); onRun(draft) }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!isValid || store.runningLaunchSetID != nil || store.isBusyWithRoblox)
-                }
+            HStack(spacing: 12) {
+                Spacer(minLength: 0)
+                Button("Save Changes") { applyFields(); onSave() }
+                    .disabled(!isValid)
+                Button("Run Launch Set") { applyFields(); onRun(draft) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!isValid || store.runningLaunchSetID != nil || store.isBusyWithRoblox)
             }
             .padding(14)
             .background(.bar)
@@ -414,11 +437,14 @@ private struct LaunchSetEditor: View {
         let selectedIDs = Set(resolvedAccounts.map(\.id))
         draft.accountGames = draft.accountGames.filter { selectedIDs.contains($0.key) && $0.value.placeID > 0 }
         draft.accountSettings = draft.accountSettings.filter { selectedIDs.contains($0.key) }
-        switch usesSharedGame ? strategyKind : "automatic" {
-        case "browse": draft.serverStrategy = .browseBeforeLaunch
-        case "player": draft.serverStrategy = .joinPlayer
-        case "private": draft.serverStrategy = .privateServerLink(privateLink)
-        default: draft.serverStrategy = .robloxChooses
+        if usesSharedGame {
+            switch strategyKind {
+            case "browse": draft.chooseSharedServer(.browseBeforeLaunch)
+            case "player": draft.chooseSharedServer(.joinPlayer)
+            case "private": draft.chooseSharedServer(.privateServerLink(privateLink))
+            case "automatic": draft.chooseSharedServer(.robloxChooses)
+            default: break // Leave a missing choice intact when saving unrelated edits.
+            }
         }
         if case .custom(let assignments) = draft.windowArrangement {
             let validIDs = Set(resolvedAccounts.map(\.id))

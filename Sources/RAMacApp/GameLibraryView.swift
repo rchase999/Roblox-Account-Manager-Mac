@@ -79,7 +79,7 @@ struct GameLibraryView: View {
                         }
                     }
                 }
-                .frame(width: 680, height: 560)
+                .adaptiveSheet(width: 680, height: 560)
             }
             .frame(minWidth: 760, minHeight: 520)
             .onChange(of: selection) { _ in
@@ -103,9 +103,11 @@ struct GameLibraryView: View {
         .toolbar {
             organizeMenu(filteredGames.filter { !$0.isFavorite })
             Button("Add Game", systemImage: "plus") { showsGameChooser = true }
-                .labelStyle(.titleAndIcon)
+                .help("Add Game")
+                .labelStyle(WindowToolbarLabelStyle())
             Button("Manage Private Servers", systemImage: "lock") { showsPrivateServers = true }
-                .labelStyle(.titleAndIcon)
+                .help("Manage Private Servers")
+                .labelStyle(WindowToolbarLabelStyle())
         }
     }
 
@@ -132,7 +134,7 @@ struct GameLibraryView: View {
         .listStyle(.sidebar)
         .searchable(text: $search, placement: .sidebar, prompt: "Search games and servers")
         .navigationTitle("Game Library")
-        .navigationSplitViewColumnWidth(min: 220, ideal: 280)
+        .navigationSplitViewColumnWidth(min: 220, ideal: 280, max: 320)
     }
 
     private func organizeMenu(_ recentGames: [ExperienceRecord]) -> some View {
@@ -150,7 +152,8 @@ struct GameLibraryView: View {
         } label: {
             Label("Organize", systemImage: "arrow.up.arrow.down")
         }
-        .labelStyle(.titleAndIcon)
+        .help("Organize games")
+        .labelStyle(WindowToolbarLabelStyle())
     }
 
     @ViewBuilder

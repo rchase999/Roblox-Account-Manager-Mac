@@ -2098,6 +2098,20 @@ final class AccountStore: ObservableObject {
             launchSet.groupNames.contains { account.belongs(to: $0) }
         }.map(\.id))
         let requested = Set(launchSet.accountIDs).union(groupAccountIDs)
+        let needsChoice = accounts.contains { account in
+            guard requested.contains(account.id), !isRunning(account) else { return false }
+            if let game = launchSet.accountGames[account.id], game.placeID > 0 {
+                return game.needsServerChoice(in: privateServers)
+            }
+            return launchSet.needsSharedServerChoice
+        }
+        guard !needsChoice else {
+            notice = Notice(
+                title: "Choose a server",
+                message: "Open Launch Sets and choose a shared server or update Per-Account Options."
+            )
+            return nil
+        }
         batchStates.removeAll()
         batchReadyIDs.removeAll()
         batchPausedForReview = false
@@ -2844,6 +2858,9 @@ final class AccountStore: ObservableObject {
         let targets = Dictionary(uniqueKeysWithValues: batchSelectedIDs.map { id in
             let destination: BatchDestination
             if let game = batchAccountGames[id], game.placeID > 0 {
+                guard !game.needsServerChoice(in: privateServers) else {
+                    return (id, BatchDestination(placeID: game.placeID, server: .privateLink("")))
+                }
                 let server = game.privateServerID.map { serverID in
                     RobloxServerSelection.privateLink(privateServers.first { $0.id == serverID }?.link ?? "")
                 } ?? .automatic

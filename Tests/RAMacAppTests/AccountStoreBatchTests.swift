@@ -1350,6 +1350,46 @@ final class AccountStoreBatchTests: XCTestCase {
         XCTAssertTrue(store.runningAccountIDs.contains(account.id))
     }
 
+    func testUnresolvedSharedAndIndividualServerChoicesCannotStartPublicGames() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let id = fixture.accounts[0].id
+        var set = LaunchSet(name: "Imported", accountIDs: [id], placeID: 100, needsServerSelection: true)
+        set.name = "Renamed"
+        XCTAssertTrue(fixture.store.saveLaunchSet(set))
+        let saved = try XCTUnwrap(fixture.store.launchSets.first(where: { $0.id == set.id }))
+        XCTAssertTrue(saved.needsSharedServerChoice)
+        await fixture.store.runLaunchSet(saved)
+
+        set.chooseSharedServer(.robloxChooses)
+        XCTAssertFalse(set.needsSharedServerChoice)
+        var game = LaunchSetGame(placeID: 200, needsServerSelection: true)
+        game.selectGame(placeID: 300, name: "A different game")
+        XCTAssertTrue(game.needsServerChoice(in: []))
+        set.accountGames[id] = game
+        await fixture.store.runLaunchSet(set)
+        let attempts = await fixture.launcher.orderedAttemptedAccountIDs()
+        XCTAssertTrue(attempts.isEmpty)
+        XCTAssertTrue(fixture.store.lastSession.isEmpty)
+        game.choosePublicServer()
+        XCTAssertFalse(game.needsServerChoice(in: []))
+    }
+
+    func testPerAccountServerChoiceRequiresAnAvailableServerForTheSameGame() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let link = "https://www.roblox.com/games/200?privateServerLinkCode=synthetic"
+        let saved = await fixture.store.savePrivateServer(name: "Test", link: link)
+        let server = try XCTUnwrap(saved)
+        var game = LaunchSetGame(placeID: 200, privateServerID: server.id)
+        game.selectGame(placeID: 200, name: "Game")
+        XCTAssertFalse(game.needsServerChoice(in: [server]))
+        XCTAssertTrue(game.needsServerChoice(in: []))
+        game.selectGame(placeID: 201, name: "Other")
+        XCTAssertTrue(game.needsServerChoice(in: [server]))
+        XCTAssertNil(game.privateServerID)
+    }
+
     func testConcurrentLaunchSetRequestsStartEachAccountOnlyOnce() async throws {
         let fixture = try makeFixture(launchDelayNanoseconds: 200_000_000)
         defer { try? FileManager.default.removeItem(at: fixture.directory) }

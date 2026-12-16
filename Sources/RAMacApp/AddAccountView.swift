@@ -53,7 +53,7 @@ struct AddAccountView: View {
                 }
             }
         }
-        .frame(minWidth: 820, minHeight: 620)
+        .frame(minWidth: 620, minHeight: 460)
         .onChange(of: method) { _ in
             saveError = nil
             cookie = ""

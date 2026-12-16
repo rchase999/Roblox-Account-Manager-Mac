@@ -114,33 +114,41 @@ private struct ProfileImportPreview: View {
 
     private var serverChangeLabel: String {
         let count = preview.unsupportedServerCount
-        guard skipsPrivateLinks else { return "Clear unsupported server references (\(count))" }
-        return count == 0 ? "Skip private server links" : "Skip private links and clear unsupported server references (\(count))"
+        guard skipsPrivateLinks else { return "Continue with missing server choices (\(count))" }
+        return count == 0 ? "Skip private server links" : "Skip private links and continue with missing server choices (\(count))"
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Review Import").font(.title2.bold())
-            summary
-            if !preview.rows.isEmpty {
-                List(preview.rows, id: \.userID) { row in
-                    profileRow(row)
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    summary
+                    if preview.hasPrivateLinks {
+                        Toggle("Import private server links into Keychain", isOn: $includePrivateLinks)
+                            .onChange(of: includePrivateLinks) { _ in acceptServerChanges = false }
+                        Text("Links can grant server access. Only include them from a backup you trust.")
+                            .foregroundStyle(.secondary)
+                    }
+                    if needsServerReview {
+                        Toggle(serverChangeLabel, isOn: $acceptServerChanges)
+                        Text("Choose missing Launch Set servers before launching. Check each profile’s server choice too. Importing again won’t replace an existing set.")
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !preview.rows.isEmpty {
+                        ForEach(preview.rows, id: \.userID) { row in
+                            Divider()
+                            profileRow(row)
+                        }
+                        Divider()
+                    }
                 }
-                .frame(minHeight: 110)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.trailing, AppGeometry.compactInset)
             }
-            if preview.hasPrivateLinks {
-                Toggle("Import private server links into Keychain", isOn: $includePrivateLinks)
-                    .onChange(of: includePrivateLinks) { _ in acceptServerChanges = false }
-                Text("Links can grant server access. Only include them from a backup you trust.")
-                    .foregroundStyle(.secondary)
-            }
-            if needsServerReview {
-                Toggle(serverChangeLabel, isOn: $acceptServerChanges)
-                Text("Roblox may choose a public server unless you reassign these servers before launch. Importing again won’t replace an existing Launch Set.")
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if let failure { Text(failure).foregroundStyle(.red) }
+            Divider()
+            if let failure { Text(failure).foregroundStyle(.red).lineLimit(3).help(failure) }
             HStack {
                 if isSaving { ProgressView().controlSize(.small).accessibilityLabel("Importing") }
                 Spacer()
@@ -151,7 +159,7 @@ private struct ProfileImportPreview: View {
             }
         }
         .padding(20)
-        .frame(width: 650, height: 560, alignment: .topLeading)
+        .adaptiveSheet(width: 650, height: 560)
         .disabled(isSaving)
         .interactiveDismissDisabled(isSaving)
     }
@@ -182,7 +190,7 @@ private struct ProfileImportPreview: View {
     }
 
     private func profileRow(_ row: MigrationPreview.Row) -> some View {
-        HStack {
+        AdaptivePanelRow(horizontalThreshold: 490) { compact in
             VStack(alignment: .leading, spacing: 3) {
                 Text("@\(row.username)  ·  \(String(row.userID))").lineLimit(1)
                 if row.status == .conflicting {
@@ -192,7 +200,7 @@ private struct ProfileImportPreview: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            Spacer()
+            if !compact { Spacer() }
             switch row.status {
             case .new:
                 Text("New")

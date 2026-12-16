@@ -143,7 +143,7 @@ private struct ServerChooserView: View {
             }
             .navigationTitle("Choose a Server")
         }
-        .frame(width: 680, height: 560)
+        .adaptiveSheet(width: 680, height: 560)
     }
 
     private func choose(_ newSelection: RobloxServerSelection) {

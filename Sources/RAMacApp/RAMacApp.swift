@@ -85,8 +85,9 @@ struct RAMacApp: App {
                 updater: updater,
                 performsAutomaticChecks: !AppSmokeTestConfiguration.isEnabled
             )
-                .frame(minWidth: 900, minHeight: 600)
+                .frame(minWidth: 800, minHeight: 520)
                 .background(WindowTabbingDisabler())
+                .trackWindowSize()
                 .dismissTextInputOnOutsideClick()
                 .onAppear { noticePresenter.presentNext() }
         }
@@ -99,29 +100,34 @@ struct RAMacApp: App {
 
         Window("Add Roblox Account", id: "add-account") {
             AddAccountView(store: store)
+                .trackWindowSize()
                 .dismissTextInputOnOutsideClick()
         }
         .defaultSize(width: 860, height: 660)
 
         Window("Joinable Players", id: "joinable-players") {
             JoinablePlayersView(store: store)
+                .trackWindowSize()
                 .dismissTextInputOnOutsideClick()
         }
         .defaultSize(width: 1160, height: 720)
 
         Window("Launch Sets", id: "launch-sets") {
             LaunchSetsView(store: store)
+                .trackWindowSize()
                 .dismissTextInputOnOutsideClick()
         }
         .defaultSize(width: 980, height: 680)
 
         Window("Running Accounts", id: "running-accounts") {
             RunningAccountsView(store: store)
+                .trackWindowSize()
         }
         .defaultSize(width: 590, height: 440)
 
         Window("Game Library", id: "game-library") {
             GameLibraryView(store: store)
+                .trackWindowSize()
                 .dismissTextInputOnOutsideClick()
         }
         .defaultSize(width: 900, height: 620)
@@ -140,6 +146,7 @@ struct RAMacApp: App {
 
         Window("Diagnostics and Backup", id: "diagnostics") {
             DiagnosticsView(store: store)
+                .trackWindowSize()
                 .dismissTextInputOnOutsideClick()
         }
         .defaultSize(width: 760, height: 700)
