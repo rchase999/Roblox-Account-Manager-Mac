@@ -11,7 +11,13 @@ struct LaunchSetsView: View {
     var body: some View {
         NavigationSplitView {
             VStack(spacing: 0) {
-                List(store.launchSets, selection: $selectedID) { launchSet in
+                List(store.launchSets, selection: Binding(
+                    get: { selectedID },
+                    set: { id in
+                        if id != selectedID { store.invalidateLaunchRetries() }
+                        selectedID = id
+                    }
+                )) { launchSet in
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text(launchSet.name).fontWeight(.medium)
@@ -105,6 +111,7 @@ struct LaunchSetsView: View {
     }
 
     private func createDraft() {
+        store.invalidateLaunchRetries()
         let launchSet = LaunchSet(name: "New Launch Set", placeID: 0)
         draft = launchSet
         selectedID = launchSet.id
@@ -134,6 +141,7 @@ struct LaunchSetsView: View {
     }
 
     private func remove(_ launchSet: LaunchSet) {
+        if selectedID == launchSet.id { store.invalidateLaunchRetries() }
         store.removeLaunchSet(launchSet)
         if selectedID == launchSet.id {
             selectedID = nil
@@ -175,7 +183,10 @@ struct LaunchSetsView: View {
     }
 
     private func binding(for fallback: LaunchSet) -> Binding<LaunchSet> {
-        Binding(get: { draft ?? fallback }, set: { draft = $0 })
+        Binding(get: { draft ?? fallback }, set: {
+            if draft != $0 { store.invalidateLaunchRetries() }
+            draft = $0
+        })
     }
 }
 
@@ -319,9 +330,9 @@ private struct LaunchSetEditor: View {
         .formStyle(.grouped)
         .navigationTitle(draft.name)
         .onChange(of: draft) { _ in dismissPreviousReview() }
-        .onChange(of: placeText) { _ in dismissPreviousReview() }
-        .onChange(of: strategyKind) { _ in dismissPreviousReview() }
-        .onChange(of: privateLink) { _ in dismissPreviousReview() }
+        .onChange(of: placeText) { _ in launchTargetChanged() }
+        .onChange(of: strategyKind) { _ in launchTargetChanged() }
+        .onChange(of: privateLink) { _ in launchTargetChanged() }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(alignment: .leading, spacing: 10) {
                 if let reviewID {
@@ -343,6 +354,11 @@ private struct LaunchSetEditor: View {
 
     private func dismissPreviousReview() {
         if let reviewID { store.dismissBatchReview(expectedID: reviewID) }
+    }
+
+    private func launchTargetChanged() {
+        store.invalidateLaunchRetries()
+        dismissPreviousReview()
     }
 
     private var resolvedAccounts: [ManagedAccount] {

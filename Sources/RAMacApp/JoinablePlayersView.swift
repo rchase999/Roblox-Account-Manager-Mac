@@ -44,6 +44,7 @@ struct JoinablePlayersView: View {
             if ids != nil { loadLaunchSetAccounts() }
         }
         .onChange(of: selectedPlayerID) { _ in
+            store.invalidateLaunchRetries()
             selectedAccountIDs = launchSetAccounts?.subtracting(store.runningAccountIDs) ?? []
             launchSetAccounts = nil
             assessments.removeAll()
@@ -517,6 +518,7 @@ struct AccountJoinMatrixView: View {
                                         selectedAccountIDs.remove(account.id)
                                         return
                                     }
+                                    store.invalidateLaunchRetries()
                                     if selected { selectedAccountIDs.insert(account.id) }
                                     else { selectedAccountIDs.remove(account.id) }
                                 }

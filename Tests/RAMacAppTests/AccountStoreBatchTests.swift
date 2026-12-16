@@ -1452,9 +1452,6 @@ final class AccountStoreBatchTests: XCTestCase {
         XCTAssertEqual(fixture.store.lastBatchResults.count, 3)
         XCTAssertEqual(fixture.store.lastBatchResults[fixture.accounts[1].id], .started)
         XCTAssertTrue(fixture.store.canRetryLastBatch)
-        fixture.store.clearBatchSelection()
-        fixture.store.batchPlaceID = "456"
-        fixture.store.batchServerSelection = .manualJob("other-job")
 
         await fixture.store.retryLastBatch()
 
@@ -1758,6 +1755,186 @@ final class AccountStoreBatchTests: XCTestCase {
         XCTAssertTrue(fixture.store.lastSession.allSatisfy { $0.placeID == nil })
     }
 
+    func testPlayerStatusCheckIsPassiveAndIndependentOfLaunchRecovery() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        XCTAssertEqual(fixture.store.playerStatus, .unchecked)
+        await fixture.store.checkPlayerIfNeeded()
+        await fixture.store.checkPlayerIfNeeded()
+        XCTAssertEqual(fixture.store.playerStatus, .ready)
+        await fixture.launcher.setVersionError(.robloxNotInstalled)
+        await fixture.store.checkPlayer()
+        XCTAssertEqual(fixture.store.playerStatus, .missing)
+        await fixture.launcher.setVersionError(.robloxUpdateCheckFailed)
+        await fixture.store.checkPlayer()
+        guard case .unavailable = fixture.store.playerStatus else { return XCTFail("Expected offline status") }
+        await fixture.launcher.setVersionError(nil)
+        await fixture.launcher.setNeedsUpdate(true)
+        await fixture.store.checkPlayer()
+        guard case .outdated = fixture.store.playerStatus else { return XCTFail("Expected an outdated Player") }
+        let passive = await fixture.launcher.versionRequests()
+        XCTAssertEqual(passive, [false, false, false, false])
+        await fixture.store.checkPlayer(openUpdater: true)
+        let explicit = await fixture.launcher.versionRequests()
+        XCTAssertEqual(explicit, passive + [true])
+        XCTAssertEqual(fixture.store.playerStatus, .updating)
+        XCTAssertNil(fixture.store.robloxUpdateRecovery)
+        let attempts = await fixture.launcher.attemptedAccountIDs()
+        XCTAssertTrue(attempts.isEmpty)
+    }
+
+    func testNeitherPlayerCheckNorRecoveryStopsAnActiveGameOrOpensUpdater() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let active = fixture.accounts[0]
+        await fixture.store.launchApp(account: active)
+        await fixture.launcher.setNeedsUpdate(true)
+        await fixture.store.checkPlayer()
+        XCTAssertFalse(fixture.store.canOpenPlayerUpdater)
+        await fixture.store.checkPlayer(openUpdater: true)
+        await fixture.store.launchApp(account: fixture.accounts[1])
+        XCTAssertNotNil(fixture.store.robloxUpdateRecovery)
+        await fixture.store.checkRobloxUpdate(openUpdater: true)
+        let requests = await fixture.launcher.versionRequests()
+        XCTAssertEqual(requests, [false])
+        let running = await fixture.launcher.runningAccountIDs(from: [active.id])
+        XCTAssertEqual(running, [active.id])
+        let stops = await fixture.launcher.batchStopRequestCount()
+        XCTAssertEqual(stops, 0)
+    }
+
+    func testPassiveCheckCannotArmRecoveryAndChangedGameDiscardsBothRetries() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        fixture.store.toggleBatchGroup("Wave")
+        await fixture.launcher.setNeedsUpdate(true)
+        await fixture.store.launchBatch(placeText: "123", server: .automatic)
+        await fixture.launcher.setNeedsUpdate(false)
+        await fixture.store.checkPlayer()
+        XCTAssertEqual(fixture.store.playerStatus, .ready)
+        XCTAssertNotEqual(fixture.store.robloxUpdateRecovery, .ready)
+        await fixture.store.checkRobloxUpdate()
+        XCTAssertEqual(fixture.store.robloxUpdateRecovery, .ready)
+        fixture.store.batchPlaceID = "456"
+        XCTAssertNil(fixture.store.robloxUpdateRecovery)
+        XCTAssertFalse(fixture.store.canRetryLastBatch)
+        await fixture.store.retryAfterRobloxUpdate()
+        await fixture.store.retryLastBatch()
+        let attempts = await fixture.launcher.orderedAttemptedAccountIDs()
+        XCTAssertEqual(attempts.count, 3)
+        XCTAssertEqual(fixture.store.batchPlaceID, "456")
+    }
+
+    func testAccountChangeDiscardsSinglePlayerRetry() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        await fixture.launcher.setNeedsUpdate(true)
+        await fixture.store.launchApp(account: fixture.accounts[0])
+        XCTAssertNotNil(fixture.store.robloxUpdateRecovery)
+        fixture.store.selectedID = fixture.accounts[1].id
+        XCTAssertNil(fixture.store.robloxUpdateRecovery)
+        await fixture.launcher.setNeedsUpdate(false)
+        await fixture.store.checkRobloxUpdate()
+        await fixture.store.retryAfterRobloxUpdate()
+        let attempts = await fixture.launcher.orderedAttemptedAccountIDs()
+        XCTAssertEqual(attempts, [fixture.accounts[0].id])
+    }
+
+    func testChangingSelectionDuringRetryRefreshDiscardsTheSavedBatch() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        fixture.store.toggleBatchGroup("Wave")
+        await fixture.launcher.setNeedsUpdate(true)
+        await fixture.store.launchBatch(placeText: "123", server: .automatic)
+        await fixture.launcher.setNeedsUpdate(false)
+        await fixture.store.checkRobloxUpdate()
+        let refreshing = expectation(description: "Refreshing running clients before retry")
+        await fixture.launcher.pauseNextRunningRefresh(onEntry: { refreshing.fulfill() })
+        let retry = Task { await fixture.store.retryAfterRobloxUpdate() }
+        await fulfillment(of: [refreshing], timeout: 2)
+        fixture.store.toggleBatchSelection(fixture.accounts[0])
+        await fixture.launcher.resumeRunningRefresh()
+        await retry.value
+        let attempts = await fixture.launcher.orderedAttemptedAccountIDs()
+        XCTAssertEqual(attempts.count, 3)
+        XCTAssertFalse(fixture.store.batchSelectedIDs.contains(fixture.accounts[0].id))
+        XCTAssertFalse(fixture.store.canRetryLastBatch)
+    }
+
+    func testCancelledPlayerCheckDoesNotPublishSuccessOrArmAStaleRetry() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        await fixture.launcher.setNeedsUpdate(true)
+        await fixture.store.launchApp(account: fixture.accounts[0])
+        let priorStatus = fixture.store.playerStatus
+        let priorRecovery = fixture.store.robloxUpdateRecovery
+        await fixture.launcher.setNeedsUpdate(false)
+        let checking = expectation(description: "Checking version during recovery")
+        await fixture.launcher.pauseNextVersionCheck { checking.fulfill() }
+        let check = Task { await fixture.store.checkRobloxUpdate() }
+        await fulfillment(of: [checking], timeout: 2)
+        check.cancel()
+        await fixture.launcher.resumeVersionCheck()
+        await check.value
+        XCTAssertEqual(fixture.store.playerStatus, priorStatus)
+        XCTAssertEqual(fixture.store.robloxUpdateRecovery, priorRecovery)
+
+        let rechecking = expectation(description: "Checking version during selection change")
+        await fixture.launcher.pauseNextVersionCheck { rechecking.fulfill() }
+        let recheck = Task { await fixture.store.checkRobloxUpdate() }
+        await fulfillment(of: [rechecking], timeout: 2)
+        fixture.store.selectedID = fixture.accounts[1].id
+        await fixture.launcher.resumeVersionCheck()
+        await recheck.value
+        XCTAssertNil(fixture.store.robloxUpdateRecovery)
+        await fixture.store.retryAfterRobloxUpdate()
+        let attempts = await fixture.launcher.orderedAttemptedAccountIDs()
+        XCTAssertEqual(attempts, [fixture.accounts[0].id])
+    }
+
+    func testPinnedSetChangingOnlyAccountsClearsRetriesBeforeServerOrPlayerPicker() async throws {
+        for strategy in [ServerStrategy.browseBeforeLaunch, .joinPlayer] {
+            let fixture = try makeFixture()
+            defer { try? FileManager.default.removeItem(at: fixture.directory) }
+            let first = fixture.accounts[0]
+            let second = fixture.accounts[1]
+            fixture.store.toggleBatchSelection(first)
+            await fixture.launcher.setNeedsUpdate(true)
+            await fixture.store.launchBatch(placeText: "123", server: .automatic)
+            await fixture.launcher.setNeedsUpdate(false)
+            await fixture.store.checkRobloxUpdate()
+            XCTAssertEqual(fixture.store.robloxUpdateRecovery, .ready)
+
+            let pinned = LaunchSet(
+                name: "Second profile", accountIDs: [second.id], placeID: 123,
+                serverStrategy: strategy, isPinned: true
+            )
+            let next = await fixture.store.runLaunchSet(pinned)
+            XCTAssertEqual(next, strategy == .joinPlayer ? .choosePlayer : .browsePublicServers)
+            XCTAssertNil(fixture.store.robloxUpdateRecovery)
+            XCTAssertFalse(fixture.store.canRetryLastBatch)
+            await fixture.store.retryAfterRobloxUpdate()
+            await fixture.store.retryLastBatch()
+            let attempts = await fixture.launcher.orderedAttemptedAccountIDs()
+            XCTAssertEqual(attempts, [first.id])
+            XCTAssertEqual(fixture.store.batchSelectedIDs, [second.id])
+        }
+    }
+
+    func testChangedServerDiscardsNormalRetry() async throws {
+        let fixture = try makeFixture(failingIndex: 0)
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        fixture.store.toggleBatchGroup("Wave")
+        await fixture.store.launchBatch(placeText: "123", server: .automatic)
+        XCTAssertTrue(fixture.store.canRetryLastBatch)
+        fixture.store.batchServerSelection = .manualJob("another-server")
+        XCTAssertFalse(fixture.store.canRetryLastBatch)
+        await fixture.store.retryLastBatch()
+        let attempts = await fixture.launcher.orderedAttemptedAccountIDs()
+        XCTAssertEqual(attempts.count, 3)
+        XCTAssertEqual(fixture.store.batchServerSelection, .manualJob("another-server"))
+    }
+
     func testRobloxUpdateRecoveryRechecksBeforeRetryingSavedLaunch() async throws {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.directory) }
@@ -1774,7 +1951,6 @@ final class AccountStoreBatchTests: XCTestCase {
         await fixture.launcher.setNeedsUpdate(false)
         await fixture.store.checkRobloxUpdate()
         XCTAssertEqual(fixture.store.robloxUpdateRecovery, .ready)
-        fixture.store.batchPlaceID = "456"
         await fixture.store.retryAfterRobloxUpdate()
 
         XCTAssertEqual(fixture.store.runningAccountIDs, Set(fixture.accounts.map(\.id)))
@@ -2450,6 +2626,18 @@ actor BatchMockLauncher: ParallelRobloxLaunching {
     private var runningRefreshHook: (@Sendable () -> Void)?
     private var pendingRunningRefresh: CheckedContinuation<Void, Never>?
     private var needsUpdate = false
+    private var versionError: RobloxLaunchError?
+    private var versionChecks: [Bool] = []
+    private var versionHook: (@Sendable () -> Void)?
+    private var pendingVersionCheck: CheckedContinuation<Void, Never>?
+    func pauseNextVersionCheck(_ hook: @escaping @Sendable () -> Void) { versionHook = hook }
+    func resumeVersionCheck() {
+        versionHook = nil
+        pendingVersionCheck?.resume()
+        pendingVersionCheck = nil
+    }
+    func setVersionError(_ error: RobloxLaunchError?) { versionError = error }
+    func versionRequests() -> [Bool] { versionChecks }
 
     init(
         failingAccountID: UUID?,
@@ -2477,7 +2665,7 @@ actor BatchMockLauncher: ParallelRobloxLaunching {
         launchSettings.append(settings)
         urls.append(url)
         launchRequests[accountID] = (url, settings)
-        if needsUpdate { throw RobloxLaunchError.robloxUpdateOpened }
+        if needsUpdate { throw RobloxLaunchError.robloxUpdateRequired }
         if accountID == failingAccountID { throw RobloxLaunchError.openFailed }
         if blockedAccountIDs.contains(accountID), releasedBlockedAccountIDs.remove(accountID) == nil {
             await withCheckedContinuation { pendingBlockedLaunches[accountID] = $0 }
@@ -2520,7 +2708,16 @@ actor BatchMockLauncher: ParallelRobloxLaunching {
     func setNeedsUpdate(_ value: Bool) { needsUpdate = value }
 
     func checkRobloxVersion(openUpdater: Bool) async throws {
-        if needsUpdate { throw RobloxLaunchError.robloxUpdateRequired }
+        versionChecks.append(openUpdater)
+        if let hook = versionHook {
+            versionHook = nil
+            await withCheckedContinuation { continuation in
+                pendingVersionCheck = continuation
+                hook()
+            }
+        }
+        if let versionError { throw versionError }
+        if needsUpdate { throw openUpdater ? RobloxLaunchError.robloxUpdateOpened : RobloxLaunchError.robloxUpdateRequired }
     }
 
     func stop(accountID: UUID) async -> Bool {

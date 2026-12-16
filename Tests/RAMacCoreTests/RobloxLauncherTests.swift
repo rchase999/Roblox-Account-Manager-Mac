@@ -714,6 +714,71 @@ final class RobloxLauncherTests: XCTestCase {
         XCTAssertTrue(stopped)
     }
 
+    func testCancelledRetryStopsBeforeManagedProcessStarts() async throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+        let retry = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try ParallelRobloxLauncher.startManagedProcess(process)
+        }
+        do {
+            try await retry.value
+            XCTFail("Cancelled launch reached the executable.")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        XCTAssertEqual(process.processIdentifier, 0)
+    }
+
+    func testCancelledRetryStopsBeforeWorkspaceOpen() async throws {
+        let fixture = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let retry = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await ParallelRobloxLauncher.open(
+                fixture.appendingPathComponent("placeholder"),
+                with: fixture.appendingPathComponent("Missing.app"),
+                environment: [:]
+            )
+        }
+        do {
+            _ = try await retry.value
+            XCTFail("Cancelled launch reached the workspace.")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+    }
+
+    func testRetryCancellationAfterStartAllowsProcessConfirmation() async throws {
+        let retry = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await ParallelRobloxLauncher.confirmStartedLaunch {
+                try Task.checkCancellation()
+                try await Task.sleep(nanoseconds: 1_000_000)
+                return 42
+            }
+        }
+        let identifier = try await retry.value
+        XCTAssertTrue(retry.isCancelled)
+        XCTAssertEqual(identifier, 42)
+    }
+
+    func testUpdaterRefusesAnyRunningPlayerOnSharedMac() throws {
+        for path in [
+            "/Applications/Roblox.app/Contents/MacOS/RobloxPlayer",
+            "/Users/fixture/Library/Application Support/Community/Instances/id/Unmodified/Roblox.app/Contents/MacOS/RobloxPlayer",
+            "/Users/other/Library/Application Support/Community/Instances/id/Roblox.app/Contents/MacOS/RobloxPlayer",
+            "RobloxPlayer"
+        ] {
+            XCTAssertThrowsError(try ParallelRobloxLauncher.verifyRobloxIsStoppedForUpdate(processes: [42: path])) {
+                XCTAssertEqual($0 as? RobloxLaunchError, .robloxUpdateRequired)
+            }
+        }
+        XCTAssertNoThrow(try ParallelRobloxLauncher.verifyRobloxIsStoppedForUpdate(processes: [
+            42: "/Applications/RobloxStudio.app/Contents/MacOS/RobloxStudio",
+            43: "/tmp/RobloxPlayer/Unrelated"
+        ]))
+    }
+
     func testLiveRobloxUpdateWhenEnabled() async throws {
         guard ProcessInfo.processInfo.environment["RAM_RUN_ROBLOX_UPDATE_DEVICE"] == "1" else {
             throw XCTSkip("Set RAM_RUN_ROBLOX_UPDATE_DEVICE=1 to test the installed Roblox update.")
@@ -731,8 +796,8 @@ final class RobloxLauncherTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let launcher = ParallelRobloxLauncher(instancesRoot: root)
         do {
-            _ = try await launcher.launch(builder.makeAppURL(ticket: "invalid-update-device-ticket"), for: UUID(), mode: .unmodifiedParallel)
-            XCTFail("An outdated installation must not start a managed client.")
+            try await launcher.checkRobloxVersion(openUpdater: true)
+            XCTFail("An explicit update must wait for the installer to finish.")
             return
         } catch {
             XCTAssertEqual(error as? RobloxLaunchError, .robloxUpdateOpened)
@@ -760,19 +825,16 @@ final class RobloxLauncherTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ram-version-gate-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let launcher = ParallelRobloxLauncher(instancesRoot: root)
-        let modes: [RobloxLaunchMode] = [.unmodifiedParallel, .unmodifiedParallel, .modifiedParallel]
-        for mode in modes {
+        for mode in RobloxLaunchMode.allCases {
             let accountID = UUID()
             do {
                 _ = try await launcher.launch(
                     builder.makeAppURL(ticket: "invalid-version-gate-test-ticket"),
-                    for: accountID, mode: mode,
-                    settings: RobloxLaunchSettings(graphics: .manual)
+                    for: accountID, mode: mode
                 )
-                _ = await launcher.stop(accountID: accountID)
-                XCTFail("An outdated Roblox copy must not launch.")
+                XCTFail("An outdated Roblox installation must not launch.")
             } catch {
-                XCTAssertTrue([.robloxUpdateRequired, .robloxUpdateOpened].contains(error as? RobloxLaunchError))
+                XCTAssertEqual(error as? RobloxLaunchError, .robloxUpdateRequired)
             }
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))

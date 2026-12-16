@@ -255,6 +255,7 @@ struct GameLibraryView: View {
     }
 
     private func clearReview() {
+        store.invalidateLaunchRetries()
         if let reviewID { store.dismissBatchReview(expectedID: reviewID) }
         reviewID = nil
     }

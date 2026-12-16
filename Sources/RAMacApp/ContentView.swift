@@ -174,14 +174,10 @@ struct ContentView: View {
                 await store.checkAccountsOnStartup()
             }
         }
-        .onAppear { AppSmokeTestConfiguration.reportMainWindowReady() }
-        .onChange(of: store.batchSelectedIDs) { selectedIDs in
-            guard !selectedIDs.isEmpty,
-                  store.batchPlaceID.isEmpty,
-                  let selectedAccount = store.selectedAccount else { return }
-            store.batchPlaceID = selectedAccount.savedPlaceID
-            store.batchServerSelection = .savedValue(selectedAccount.savedServer)
+        .task {
+            if performsAutomaticChecks { await store.checkPlayerIfNeeded() }
         }
+        .onAppear { AppSmokeTestConfiguration.reportMainWindowReady() }
         .onChange(of: store.groupNames) { groupNames in
             if let selectedGroupFilter,
                !groupNames.contains(where: { $0.caseInsensitiveCompare(selectedGroupFilter) == .orderedSame }) {
@@ -235,14 +231,14 @@ struct ContentView: View {
                         showsBatchSelection: true,
                         isSelectionDisabled: store.isBatchLaunching || store.isOpeningSelectedApps,
                         onToggleBatch: {
-                            store.toggleBatchSelection(account)
+                            changeBatchSelection { store.toggleBatchSelection(account) }
                         }
                     )
                     .tag(account.id)
                     .contentShape(Rectangle())
                     .simultaneousGesture(
                         TapGesture().modifiers(.shift).onEnded {
-                            store.toggleBatchSelection(account)
+                            changeBatchSelection { store.toggleBatchSelection(account) }
                         }
                     )
                     .contextMenu {
@@ -287,6 +283,13 @@ struct ContentView: View {
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
 
+            if store.robloxUpdateRecovery == nil {
+                PlayerStatusView(store: store)
+                    .font(.callout)
+                    .padding(.horizontal, AppGeometry.windowEdgeControlInset)
+                    .padding(.vertical, AppGeometry.compactInset)
+            }
+
             SoftwareUpdateNotice(controller: updater) {
                 openWindow(id: "software-update")
             }
@@ -330,6 +333,16 @@ struct ContentView: View {
         .padding(.vertical, AppGeometry.compactInset)
     }
 
+    // Automatic changes to the failed-account list must not replace a retry's game.
+    private func changeBatchSelection(_ change: () -> Void) {
+        let previous = store.batchSelectedIDs
+        change()
+        guard store.batchSelectedIDs != previous, !store.batchSelectedIDs.isEmpty,
+              store.batchPlaceID.isEmpty, let account = store.selectedAccount else { return }
+        store.batchPlaceID = account.savedPlaceID
+        store.batchServerSelection = .savedValue(account.savedServer)
+    }
+
     private var sidebarStatus: some View {
         VStack(spacing: 8) {
             HStack(spacing: 10) {
@@ -349,7 +362,7 @@ struct ContentView: View {
                 Menu("Select Group") {
                     ForEach(store.groupNames, id: \.self) { group in
                         Button(store.isBatchGroupSelected(group) ? "Clear \(group)" : "Select \(group)") {
-                            store.toggleBatchGroup(group)
+                            changeBatchSelection { store.toggleBatchGroup(group) }
                         }
                     }
                     Divider()

@@ -10,6 +10,10 @@ struct RunningAccountsView: View {
 
     var body: some View {
         List {
+            if store.robloxUpdateRecovery == nil {
+                PlayerStatusView(store: store)
+                    .padding(.vertical, 4)
+            }
             Section("Running") {
                 if runningAccounts.isEmpty {
                     Text("No Roblox accounts are running.").foregroundStyle(.secondary)
@@ -175,7 +179,10 @@ private struct LastSessionView: View {
                     HStack {
                         Toggle("@\(account.username)", isOn: Binding(
                             get: { !isRunning && selectedIDs.contains(account.id) },
-                            set: { if $0 { selectedIDs.insert(account.id) } else { selectedIDs.remove(account.id) } }
+                            set: {
+                                store.invalidateLaunchRetries()
+                                if $0 { selectedIDs.insert(account.id) } else { selectedIDs.remove(account.id) }
+                            }
                         ))
                         .toggleStyle(.checkbox)
                         .disabled(isRunning)
@@ -204,6 +211,7 @@ private struct LastSessionView: View {
         .padding(20)
         .frame(width: 530, height: 330)
         .onAppear { selectedIDs = Set(records.map(\.accountID)).subtracting(store.runningAccountIDs) }
+        .onChange(of: useAnotherPublicServer) { _ in store.invalidateLaunchRetries() }
     }
 
     private func destinationName(_ record: SessionLaunch) -> String {
@@ -249,6 +257,99 @@ extension View {
     }
 }
 
+struct PlayerStatusView: View {
+    @ObservedObject var store: AccountStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                status
+                Spacer(minLength: 4)
+                if store.playerStatus != .checking {
+                    PlayerVersionButton(store: store, recovering: false)
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help("Check Roblox Player version")
+                }
+            }
+            switch store.playerStatus {
+            case .outdated(let message):
+                guidance(message)
+                OpenPlayerUpdaterButton(store: store, recovering: false)
+                    .controlSize(.small)
+            case .unavailable(let message):
+                guidance(message)
+            case .missing:
+                guidance("Install Roblox Player from roblox.com, then check again.")
+            case .updating:
+                guidance("When the update finishes, check the version again.")
+            default:
+                EmptyView()
+            }
+        }
+    }
+
+    @ViewBuilder private var status: some View {
+        switch store.playerStatus {
+        case .unchecked:
+            Label("Player not checked", systemImage: "questionmark.circle")
+        case .checking:
+            ProgressView().controlSize(.small)
+            Text("Checking Roblox Player…")
+        case .ready:
+            Label("Roblox Player ready", systemImage: "checkmark.circle")
+        case .missing:
+            Label("Player not installed", systemImage: "arrow.down.circle")
+        case .outdated:
+            Label("Player update required", systemImage: "exclamationmark.triangle")
+        case .unavailable:
+            Label("Player check unavailable", systemImage: "questionmark.circle")
+        case .updating:
+            Label("Player updater opened", systemImage: "arrow.down.circle")
+        }
+    }
+
+    private func guidance(_ message: String) -> some View {
+        Text(message)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+private struct PlayerVersionButton: View {
+    @ObservedObject var store: AccountStore
+    let recovering: Bool
+
+    var body: some View {
+        Button {
+            Task {
+                if recovering { await store.checkRobloxUpdate() }
+                else { await store.checkPlayer() }
+            }
+        } label: {
+            Label("Check Roblox Version", systemImage: "arrow.clockwise")
+        }
+        .disabled(store.playerStatus == .checking || store.robloxUpdateRecovery == .checking)
+    }
+}
+
+private struct OpenPlayerUpdaterButton: View {
+    @ObservedObject var store: AccountStore
+    let recovering: Bool
+
+    var body: some View {
+        Button("Open Roblox Updater") {
+            Task {
+                if recovering { await store.checkRobloxUpdate(openUpdater: true) }
+                else { await store.checkPlayer(openUpdater: true) }
+            }
+        }
+        .disabled(!store.canOpenPlayerUpdater)
+        .help("Finish active games and close Roblox Player before updating.")
+    }
+}
+
 private struct RobloxUpdateRecoveryView: View {
     @ObservedObject var store: AccountStore
 
@@ -263,9 +364,9 @@ private struct RobloxUpdateRecoveryView: View {
                         Button("Dismiss") { store.cancelRobloxUpdateRecovery() }
                         Spacer()
                         if canOpenUpdater {
-                            Button("Open Roblox Updater") { Task { await store.checkRobloxUpdate(openUpdater: true) } }
+                            OpenPlayerUpdaterButton(store: store, recovering: true)
                         }
-                        Button("Check Roblox Version") { Task { await store.checkRobloxUpdate() } }
+                        PlayerVersionButton(store: store, recovering: true)
                     }
                 case .checking:
                     ProgressView("Checking Roblox version…").controlSize(.small)

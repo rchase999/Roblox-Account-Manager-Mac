@@ -25,8 +25,8 @@ final class RobloxAPIClientTests: XCTestCase {
         let current = #"{"version":"0.736.0.7361346"}"#
         let cases: [(String, String, Int?, RobloxLaunchError?)] = [
             ("0.736.0.7361346", current, 200, nil),
-            ("0.735.0.7351131", current, 200, .robloxUpdateOpened),
-            ("0.737.0.7370000", current, 200, .robloxUpdateOpened),
+            ("0.735.0.7351131", current, 200, .robloxUpdateRequired),
+            ("0.737.0.7370000", current, 200, .robloxUpdateRequired),
             ("0.736.0.7361346", current, 503, .robloxUpdateCheckFailed),
             ("0.736.0.7361346", "{}", 200, .robloxUpdateCheckFailed),
             ("0.736.0.7361346", #"{"version":"not-a-version"}"#, 200, .robloxUpdateCheckFailed),
@@ -47,23 +47,53 @@ final class RobloxAPIClientTests: XCTestCase {
                 guard let status else { throw URLError(.notConnectedToInternet) }
                 return Self.response(request: request, status: status, body: body)
             }
-            let launcher = ParallelRobloxLauncher(versionClient: client)
-            let attempts = UpdateAttemptCounter()
+            let instances = root.appendingPathComponent("Instances")
+            let launcher = ParallelRobloxLauncher(instancesRoot: instances, versionClient: client)
             do {
-                try await launcher.verifyCurrentOfficialVersion(at: contents.deletingLastPathComponent()) {
-                    await attempts.open()
-                }
+                try await launcher.verifyCurrentOfficialVersion(at: contents.deletingLastPathComponent())
                 XCTAssertNil(expectedError)
             } catch {
                 XCTAssertNotNil(expectedError)
                 XCTAssertEqual(error as? RobloxLaunchError, expectedError)
             }
-            let count = await attempts.count
-            XCTAssertEqual(count, expectedError == .robloxUpdateOpened ? 1 : 0)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: instances.path))
+            XCTAssertEqual(try Data(contentsOf: contents.appendingPathComponent("Info.plist")), data)
         }
     }
 
-    func testOutdatedRobloxAttemptsUpdateOnceAndKeepsManagedLaunchBlocked() async throws {
+    func testMissingAndCancelledPreflightSkipNetworkAndUpdater() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let app = root.appendingPathComponent("Roblox.app")
+        let client = makeClient { _ in
+            XCTFail("A missing or cancelled preflight should not need a network request.")
+            throw URLError(.notConnectedToInternet)
+        }
+        let launcher = ParallelRobloxLauncher(instancesRoot: root.appendingPathComponent("Instances"), versionClient: client)
+        let attempts = UpdateAttemptCounter()
+        do {
+            try await launcher.verifyCurrentOfficialVersion(at: app) { await attempts.open() }
+            XCTFail("A missing installation should block the launch.")
+        } catch {
+            XCTAssertEqual(error as? RobloxLaunchError, .robloxNotInstalled)
+        }
+        try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            try await launcher.verifyCurrentOfficialVersion(at: app) { await attempts.open() }
+        }
+        do {
+            try await cancelled.value
+            XCTFail("Cancelled checks cannot report success.")
+        } catch {
+            XCTAssertTrue(error is CancellationError)
+        }
+        let count = await attempts.count
+        XCTAssertEqual(count, 0)
+        XCTAssertTrue(MockURLProtocol.requests.isEmpty)
+    }
+
+    func testExplicitUpdateOpensOnceAndKeepsManagedLaunchBlocked() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let app = root.appendingPathComponent("Roblox.app")
         let contents = app.appendingPathComponent("Contents")

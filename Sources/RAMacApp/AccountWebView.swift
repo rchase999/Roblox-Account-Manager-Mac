@@ -88,6 +88,9 @@ struct AccountWebsiteWindow: View {
                 } message: {
                     Text("The Roblox page requested a native launch. Confirm that you want to use this managed account.")
                 }
+                .onChange(of: model.pendingManagedLaunch) { request in
+                    if request != nil { store.invalidateLaunchRetries() }
+                }
                 .onChange(of: model.hasUnsupportedRobloxLaunch) { isUnsupported in
                     guard isUnsupported else { return }
                     model.hasUnsupportedRobloxLaunch = false

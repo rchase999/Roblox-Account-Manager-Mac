@@ -33,7 +33,7 @@ public enum RobloxLaunchError: LocalizedError, Equatable {
         case .untrustedRobloxInstallation:
             return "The Roblox app in Applications does not have a valid Roblox Corporation signature. Reinstall Roblox before using parallel launch."
         case .robloxUpdateRequired:
-            return "Update Roblox in Applications before launching managed accounts. Stop all managed Roblox clients. Open /Applications/Roblox.app and let it update. Then quit Roblox and try again."
+            return "Roblox Player needs an update. Finish any active games and quit Player before opening the updater."
         case .robloxUpdateOpened:
             return "Roblox was opened to check for updates. Let it finish, quit Roblox, then try again. If Roblox still closes or does not update, start a game from roblox.com to update it. No managed copy was started."
         case .robloxUpdaterOpenFailed:
@@ -345,6 +345,7 @@ public actor ParallelRobloxLauncher {
         mode: RobloxLaunchMode,
         settings: RobloxLaunchSettings = .unchanged
     ) async throws -> ParallelRobloxInstance {
+        try Task.checkCancellation()
         guard fileManager.fileExists(atPath: Self.officialApplicationURL.path) else {
             throw RobloxLaunchError.robloxNotInstalled
         }
@@ -352,7 +353,7 @@ public actor ParallelRobloxLauncher {
 
         if mode == .official {
             while officialLaunchInProgress {
-                try? await Task.sleep(nanoseconds: 100_000_000)
+                try await Task.sleep(nanoseconds: 100_000_000)
             }
             officialLaunchInProgress = true
         }
@@ -360,11 +361,9 @@ public actor ParallelRobloxLauncher {
             if mode == .official { officialLaunchInProgress = false }
         }
 
-        // Check before creating a copy or changing settings. An old copy can
-        // start its own installer and leave the managed launch path.
-        if mode != .official || settings.hasOverrides {
-            try await checkRobloxVersion(openUpdater: true)
-        }
+        // Even an unmodified official client can start its own installer.
+        // Only an explicit updater action may open it, never a game launch.
+        try await checkRobloxVersion(openUpdater: false)
         try Task.checkCancellation()
         try ensureManagedRootsAreSafe(for: accountID)
         try verifyOfficialApplication()
@@ -383,13 +382,14 @@ public actor ParallelRobloxLauncher {
             )
         case .official:
             applicationURL = Self.officialApplicationURL
-            openedProcessIdentifier = try await open(
+            openedProcessIdentifier = try await Self.open(
                 url,
                 with: applicationURL,
                 environment: environment
             )
         case .modifiedParallel:
             applicationURL = try prepareCopy(for: accountID)
+            try Task.checkCancellation()
             // Older Roblox builds used this named semaphore. Current builds may not create it.
             _ = sem_unlink("/RobloxPlayerUniq")
             openedProcessIdentifier = try await launchUnmodified(
@@ -402,10 +402,9 @@ public actor ParallelRobloxLauncher {
 
         let processIdentifier: Int32
         if mode == .official {
-            processIdentifier = try await resolveOfficialProcessIdentifier(
-                openedProcessIdentifier,
-                excluding: accountID
-            )
+            processIdentifier = try await Self.confirmStartedLaunch {
+                try await self.resolveOfficialProcessIdentifier(openedProcessIdentifier, excluding: accountID)
+            }
         } else {
             processIdentifier = openedProcessIdentifier
         }
@@ -454,9 +453,6 @@ public actor ParallelRobloxLauncher {
     }
 
     public func checkRobloxVersion(openUpdater: Bool) async throws {
-        guard fileManager.fileExists(atPath: Self.officialApplicationURL.path) else {
-            throw RobloxLaunchError.robloxNotInstalled
-        }
         let attempt: (@Sendable () async throws -> Void)?
         if openUpdater {
             attempt = { try await self.openOfficialApplicationForUpdate() }
@@ -696,7 +692,7 @@ public actor ParallelRobloxLauncher {
     ) async throws -> Int32 {
         let officialPath = Self.officialApplicationURL.standardizedFileURL.path
         let recorded = await recordedProcessIdentifiers(excluding: accountID)
-        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        try await Task.sleep(nanoseconds: 1_000_000_000)
         var stableProcessIdentifier: Int32?
         var stableSamples = 0
 
@@ -725,7 +721,7 @@ public actor ParallelRobloxLauncher {
                 stableProcessIdentifier = nil
                 stableSamples = 0
             }
-            try? await Task.sleep(nanoseconds: 200_000_000)
+            try await Task.sleep(nanoseconds: 200_000_000)
         }
         throw RobloxLaunchError.officialParallelUnavailable
     }
@@ -896,32 +892,47 @@ public actor ParallelRobloxLauncher {
         process.environment = environment
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
-        do {
-            try process.run()
-        } catch {
-            throw RobloxLaunchError.unmodifiedParallelUnavailable("macOS could not start the exact app copy.")
-        }
+        try Self.startManagedProcess(process)
 
         let processIdentifier = process.processIdentifier
         do {
-            try await verifyRunningProcess(
-                processIdentifier,
-                executablePath: expectedExecutablePath,
-                codeDirectoryHash: expectedCodeHash
-            )
-            try await sendLaunchURL(url, to: processIdentifier)
-            return try await resolveUnmodifiedProcess(
-                executablePath: expectedExecutablePath,
-                excluding: existingProcessIdentifiers
-            )
+            return try await Self.confirmStartedLaunch {
+                try await self.verifyRunningProcess(
+                    processIdentifier,
+                    executablePath: expectedExecutablePath,
+                    codeDirectoryHash: expectedCodeHash
+                )
+                try await self.sendLaunchURL(url, to: processIdentifier)
+                return try await self.resolveUnmodifiedProcess(
+                    executablePath: expectedExecutablePath,
+                    excluding: existingProcessIdentifiers
+                )
+            }
         } catch {
-            for candidate in runningProcessTable() where candidate.value == expectedExecutablePath {
+            for candidate in runningProcessTable() where candidate.value == expectedExecutablePath
+                && !existingProcessIdentifiers.contains(candidate.key) {
                 _ = kill(candidate.key, SIGTERM)
             }
             await stopManagedHelpers(matching: managedHelperExecutablePaths(for: accountID))
             if let launchError = error as? RobloxLaunchError { throw launchError }
             throw RobloxLaunchError.unmodifiedParallelUnavailable(error.localizedDescription)
         }
+    }
+
+    static func startManagedProcess(_ process: Process) throws {
+        try Task.checkCancellation()
+        do {
+            try process.run()
+        } catch {
+            throw RobloxLaunchError.unmodifiedParallelUnavailable("macOS could not start the exact app copy.")
+        }
+    }
+
+    // Once macOS starts the client, finish its handshake and identify the process
+    // even if a selection change cancels the retry. An independent task keeps
+    // polling delays intact and prevents cancellation from triggering cleanup.
+    static func confirmStartedLaunch(_ confirm: @escaping @Sendable () async throws -> Int32) async throws -> Int32 {
+        try await Task { try await confirm() }.value
     }
 
     private func sendLaunchURL(_ url: URL, to processIdentifier: Int32) async throws {
@@ -948,7 +959,7 @@ public actor ParallelRobloxLauncher {
                 return
             } catch {
                 lastError = error
-                try? await Task.sleep(nanoseconds: 200_000_000)
+                try await Task.sleep(nanoseconds: 200_000_000)
             }
         }
         throw RobloxLaunchError.unmodifiedParallelUnavailable(
@@ -967,7 +978,7 @@ public actor ParallelRobloxLauncher {
                 return
             }
             guard kill(processIdentifier, 0) == 0 else { break }
-            try? await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(nanoseconds: 50_000_000)
         }
         throw RobloxLaunchError.unmodifiedParallelUnavailable(
             "The started Roblox process did not match the verified app copy."
@@ -1016,7 +1027,7 @@ public actor ParallelRobloxLauncher {
                 stableProcessIdentifier = candidate
                 stableSamples = candidate == nil ? 0 : 1
             }
-            try? await Task.sleep(nanoseconds: 200_000_000)
+            try await Task.sleep(nanoseconds: 200_000_000)
         }
         throw RobloxLaunchError.unmodifiedParallelUnavailable("Roblox did not remain open after launch.")
     }
@@ -1344,6 +1355,10 @@ public actor ParallelRobloxLauncher {
         at applicationURL: URL,
         attemptUpdate: (@Sendable () async throws -> Void)? = nil
     ) async throws {
+        try Task.checkCancellation()
+        guard fileManager.fileExists(atPath: applicationURL.path) else {
+            throw RobloxLaunchError.robloxNotInstalled
+        }
         let updateGeneration = officialUpdateGeneration
         let currentVersion: String
         do {
@@ -1352,6 +1367,7 @@ public actor ParallelRobloxLauncher {
             try Task.checkCancellation()
             throw RobloxLaunchError.robloxUpdateCheckFailed
         }
+        try Task.checkCancellation()
         // Read after the request in case the main app finished an update while waiting.
         let data = try Data(contentsOf: applicationURL.appendingPathComponent("Contents/Info.plist"))
         let info = try PropertyListSerialization.propertyList(from: data, options: [], format: nil) as? [String: Any]
@@ -1378,19 +1394,21 @@ public actor ParallelRobloxLauncher {
     private func openOfficialApplicationForUpdate() async throws {
         try verifyOfficialApplication()
         try verifyRobloxIsStoppedForUpdate()
+        try await Self.openInstaller()
+    }
+
+    @MainActor
+    private static func openInstaller() async throws {
         try Task.checkCancellation()
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            Task { @MainActor in
-                let configuration = Self.officialUpdateConfiguration()
-                NSWorkspace.shared.openApplication(
-                    at: Self.officialApplicationURL.appendingPathComponent("Contents/MacOS/RobloxPlayerInstaller.app"),
-                    configuration: configuration
-                ) { application, error in
-                    if error != nil || application == nil {
-                        continuation.resume(throwing: RobloxLaunchError.robloxUpdaterOpenFailed)
-                    } else {
-                        continuation.resume()
-                    }
+            NSWorkspace.shared.openApplication(
+                at: officialApplicationURL.appendingPathComponent("Contents/MacOS/RobloxPlayerInstaller.app"),
+                configuration: officialUpdateConfiguration()
+            ) { application, error in
+                if error != nil || application == nil {
+                    continuation.resume(throwing: RobloxLaunchError.robloxUpdaterOpenFailed)
+                } else {
+                    continuation.resume()
                 }
             }
         }
@@ -1407,13 +1425,16 @@ public actor ParallelRobloxLauncher {
     }
 
     func verifyRobloxIsStoppedForUpdate() throws {
-        let officialExecutable = canonicalPath(
-            Self.officialApplicationURL.appendingPathComponent("Contents/MacOS/RobloxPlayer").path
-        )
-        let managedRoot = canonicalPath(instancesRoot.path) + "/"
-        let hasRunningPlayer = try checkedRunningProcessTable().values.contains { path in
-            path == officialExecutable
-                || (path.hasPrefix(managedRoot) && URL(fileURLWithPath: path).lastPathComponent == "RobloxPlayer")
+        try Self.verifyRobloxIsStoppedForUpdate(processes: checkedRunningProcessTable())
+    }
+
+    static func verifyRobloxIsStoppedForUpdate(processes: [Int32: String]) throws {
+        // The official app is shared. Another Mac user can have Player open
+        // from their own managed directory, outside this user's instances root.
+        let officialExecutable = officialApplicationURL.appendingPathComponent("Contents/MacOS/RobloxPlayer")
+            .resolvingSymlinksInPath().standardizedFileURL.path
+        let hasRunningPlayer = processes.values.contains { path in
+            path == officialExecutable || URL(fileURLWithPath: path).lastPathComponent == "RobloxPlayer"
         }
         guard !hasRunningPlayer else { throw RobloxLaunchError.robloxUpdateRequired }
     }
@@ -1516,29 +1537,29 @@ public actor ParallelRobloxLauncher {
         return output
     }
 
-    private func open(
+    @MainActor
+    static func open(
         _ url: URL,
         with applicationURL: URL,
         environment: [String: String]
     ) async throws -> Int32 {
-        try await withCheckedThrowingContinuation { continuation in
-            Task { @MainActor in
-                let configuration = NSWorkspace.OpenConfiguration()
-                configuration.createsNewApplicationInstance = true
-                configuration.allowsRunningApplicationSubstitution = false
-                configuration.addsToRecentItems = false
-                configuration.activates = true
-                configuration.environment = environment
-                NSWorkspace.shared.open(
-                    [url],
-                    withApplicationAt: applicationURL,
-                    configuration: configuration
-                ) { application, error in
-                    if error != nil || application == nil {
-                        continuation.resume(throwing: RobloxLaunchError.openFailed)
-                    } else {
-                        continuation.resume(returning: application!.processIdentifier)
-                    }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.createsNewApplicationInstance = true
+        configuration.allowsRunningApplicationSubstitution = false
+        configuration.addsToRecentItems = false
+        configuration.activates = true
+        configuration.environment = environment
+        try Task.checkCancellation()
+        return try await withCheckedThrowingContinuation { continuation in
+            NSWorkspace.shared.open(
+                [url],
+                withApplicationAt: applicationURL,
+                configuration: configuration
+            ) { application, error in
+                if let application, error == nil {
+                    continuation.resume(returning: application.processIdentifier)
+                } else {
+                    continuation.resume(throwing: RobloxLaunchError.openFailed)
                 }
             }
         }

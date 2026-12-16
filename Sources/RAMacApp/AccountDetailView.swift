@@ -96,6 +96,8 @@ struct AccountDetailView: View {
         .onChange(of: account.savedServer) { savedServer in
             serverSelection = .savedValue(savedServer)
         }
+        .onChange(of: placeID) { _ in store.invalidateLaunchRetries() }
+        .onChange(of: serverSelection) { _ in store.invalidateLaunchRetries() }
         .onChange(of: account) { updatedAccount in
             draft = updatedAccount
         }

@@ -59,6 +59,12 @@ final class AccountStore: ObservableObject {
         }
     }
 
+    enum PlayerStatus: Equatable {
+        case unchecked, checking, ready, missing, updating
+        case outdated(String)
+        case unavailable(String)
+    }
+
     enum RobloxUpdateRecovery: Equatable {
         case waiting(String, canOpenUpdater: Bool)
         case checking
@@ -127,7 +133,9 @@ final class AccountStore: ObservableObject {
     }
 
     @Published private(set) var accounts: [ManagedAccount] = []
-    @Published var selectedID: UUID?
+    @Published var selectedID: UUID? {
+        didSet { if oldValue != selectedID { invalidateLaunchRetries() } }
+    }
     @Published var search = ""
     @Published var isWorking = false
     @Published var notice: Notice?
@@ -139,36 +147,40 @@ final class AccountStore: ObservableObject {
     @Published private(set) var batchReadyIDs = Set<UUID>()
     @Published private(set) var batchPausedForReview = false
     @Published var batchAccountGames: [UUID: LaunchSetGame] = [:] {
-        didSet { if oldValue != batchAccountGames { dismissBatchReview() } }
+        didSet { if oldValue != batchAccountGames { invalidateLaunchRetries() } }
     }
     @Published var batchAccountSettings: [UUID: RobloxLaunchSettings] = [:] {
-        didSet { if oldValue != batchAccountSettings { dismissBatchReview() } }
+        didSet { if oldValue != batchAccountSettings { invalidateLaunchRetries() } }
     }
     @Published private(set) var lastSession: [SessionLaunch] = []
     @Published private(set) var namedWindowLayouts: [NamedWindowLayout] = []
     @Published var batchPlaceID = "" {
-        didSet { if oldValue != batchPlaceID { dismissBatchReview() } }
+        didSet { if oldValue != batchPlaceID { invalidateLaunchRetries() } }
     }
     @Published var batchServerSelection = RobloxServerSelection.automatic {
-        didSet { if oldValue != batchServerSelection { dismissBatchReview() } }
+        didSet { if oldValue != batchServerSelection { invalidateLaunchRetries() } }
     }
     @Published var showsBatchPublicServers = false
     @Published private(set) var launchSetPlayerAccounts: Set<UUID>?
     @Published private(set) var isBatchLaunching = false
     @Published private(set) var isOpeningSelectedApps = false
     @Published var batchWindowArrangement: WindowArrangementPolicy = .savedPlacements {
-        didSet { if oldValue != batchWindowArrangement { dismissBatchReview() } }
+        didSet { if oldValue != batchWindowArrangement { invalidateLaunchRetries() } }
     }
     @Published var batchLaunchSettingsOverride: RobloxLaunchSettings? = nil {
-        didSet { if oldValue != batchLaunchSettingsOverride { dismissBatchReview() } }
+        didSet { if oldValue != batchLaunchSettingsOverride { invalidateLaunchRetries() } }
     }
     @Published private(set) var appOpeningAccountIDs = Set<UUID>()
     @Published private(set) var isStoppingAll = false
     @Published private(set) var batchStatus = "Select accounts"
+    @Published private(set) var playerStatus: PlayerStatus = .unchecked
     @Published private(set) var robloxUpdateRecovery: RobloxUpdateRecovery?
-    @Published private(set) var launchMode: RobloxLaunchMode
+    @Published private(set) var launchMode: RobloxLaunchMode {
+        didSet { if oldValue != launchMode { invalidateLaunchRetries() } }
+    }
     @Published var launchSettings: RobloxLaunchSettings {
         didSet {
+            if oldValue != launchSettings { invalidateLaunchRetries() }
             if let data = try? JSONEncoder().encode(launchSettings) {
                 settingsDefaults.set(data, forKey: Self.launchSettingsDefaultsKey)
             }
@@ -223,6 +235,10 @@ final class AccountStore: ObservableObject {
     private var sessionRequests: [UUID: UUID] = [:]
     private var friendRelayCancellationRequested = false
     private var friendRelayUpdateError: RobloxLaunchError?
+    private var playerCheckID = UUID()
+    private var launchSelectionID = UUID()
+    private var applyingBatchState = false
+    private var retryTask: Task<Void, Never>?
     private var lastBatchRetry: BatchRetry?
     private var updateRetries: [Set<UUID>: @MainActor () async -> Void] = [:]
     private var updateRecoveryID = UUID()
@@ -687,7 +703,7 @@ final class AccountStore: ObservableObject {
 
     func toggleBatchSelection(_ account: ManagedAccount) {
         guard !isBatchLaunching, !isOpeningSelectedApps, !isRunning(account), !isOpeningApp(account) else { return }
-        dismissBatchReview()
+        invalidateLaunchRetries()
         if batchSelectedIDs.remove(account.id) == nil {
             batchSelectedIDs.insert(account.id)
         }
@@ -701,7 +717,7 @@ final class AccountStore: ObservableObject {
             $0.belongs(to: group) && !self.isRunning($0) && !self.isOpeningApp($0)
         }.map(\.id))
         guard !eligible.isEmpty else { return }
-        dismissBatchReview()
+        invalidateLaunchRetries()
         if eligible.isSubset(of: batchSelectedIDs) {
             batchSelectedIDs.subtract(eligible)
             for accountID in eligible { batchStates[accountID] = nil }
@@ -722,7 +738,7 @@ final class AccountStore: ObservableObject {
         guard !isBatchLaunching, !isOpeningSelectedApps else { return }
         batchSelectedIDs.removeAll()
         batchStates.removeAll()
-        dismissBatchReview()
+        invalidateLaunchRetries()
         batchAccountGames.removeAll()
         batchAccountSettings.removeAll()
         showsBatchPublicServers = false
@@ -915,34 +931,84 @@ final class AccountStore: ObservableObject {
         }
     }
 
+    var canOpenPlayerUpdater: Bool {
+        !isBusyWithRoblox && runningAccountIDs.isEmpty && playerStatus != .checking && robloxUpdateRecovery != .checking
+    }
+
+    func checkPlayerIfNeeded() async {
+        guard playerStatus == .unchecked else { return }
+        await checkPlayer()
+    }
+
+    func checkPlayer(openUpdater: Bool = false) async {
+        guard playerStatus != .checking, robloxUpdateRecovery != .checking else { return }
+        if openUpdater {
+            guard case .outdated = playerStatus, canOpenPlayerUpdater else { return }
+        }
+        await checkPlayerVersion(openUpdater: openUpdater)
+    }
+
+    // Only a recovery check can arm a saved launch. A background check may update
+    // the displayed version status but never changes the pending launch.
     func checkRobloxUpdate(openUpdater: Bool = false) async {
-        guard robloxUpdateRecovery != nil, robloxUpdateRecovery != .checking else { return }
+        guard let previous = robloxUpdateRecovery, previous != .checking, playerStatus != .checking else { return }
+        if openUpdater {
+            guard case .waiting(_, true) = previous, canOpenPlayerUpdater else { return }
+        }
         let recoveryID = updateRecoveryID
         robloxUpdateRecovery = .checking
+        let completed = await checkPlayerVersion(openUpdater: openUpdater)
+        guard updateRecoveryID == recoveryID else { return }
+        guard completed else {
+            robloxUpdateRecovery = previous
+            return
+        }
+        switch playerStatus {
+        case .ready:
+            robloxUpdateRecovery = .ready
+        case .updating:
+            robloxUpdateRecovery = .waiting("Let Roblox finish updating, then quit Roblox and check again.", canOpenUpdater: false)
+        case .outdated(let message):
+            robloxUpdateRecovery = .waiting(message, canOpenUpdater: true)
+        case .missing:
+            robloxUpdateRecovery = .waiting("Install Roblox in Applications, then check again.", canOpenUpdater: false)
+        case .unavailable(let message):
+            robloxUpdateRecovery = .waiting(message, canOpenUpdater: false)
+        case .unchecked, .checking:
+            robloxUpdateRecovery = previous
+        }
+    }
+
+    @discardableResult
+    private func checkPlayerVersion(openUpdater: Bool) async -> Bool {
+        guard !Task.isCancelled else { return false }
+        let checkID = UUID()
+        playerCheckID = checkID
+        let previous = playerStatus
+        playerStatus = .checking
+        let result: PlayerStatus
         do {
             try await launcher.checkRobloxVersion(openUpdater: openUpdater)
-            guard updateRecoveryID == recoveryID else { return }
-            robloxUpdateRecovery = .ready
+            result = .ready
+        } catch RobloxLaunchError.robloxNotInstalled {
+            result = .missing
+        } catch RobloxLaunchError.robloxUpdateOpened {
+            result = .updating
+        } catch RobloxLaunchError.robloxUpdateRequired {
+            result = .outdated(openUpdater
+                ? "A Roblox client is still running. Finish your game and quit Roblox before updating."
+                : "Roblox needs an update. Finish any active games before opening the updater.")
+        } catch RobloxLaunchError.robloxUpdaterOpenFailed {
+            result = .outdated("The installer did not open. Start a game at roblox.com to update Roblox, then check again.")
+        } catch is CancellationError {
+            if playerCheckID == checkID { playerStatus = previous }
+            return false
         } catch {
-            guard updateRecoveryID == recoveryID else { return }
-            let launchError = error as? RobloxLaunchError
-            switch launchError {
-            case .robloxUpdateOpened:
-                robloxUpdateRecovery = .waiting("Let Roblox finish updating, then quit Roblox and check again.", canOpenUpdater: false)
-            case .robloxUpdateRequired:
-                let message = openUpdater
-                    ? "Quit all Roblox clients before opening the updater."
-                    : "Roblox still needs an update. If the installer has finished, try opening it again."
-                robloxUpdateRecovery = .waiting(message, canOpenUpdater: true)
-            case .robloxUpdaterOpenFailed:
-                robloxUpdateRecovery = .waiting(
-                    "The installer did not open. Start a game at roblox.com to update Roblox, then check again.",
-                    canOpenUpdater: true
-                )
-            default:
-                robloxUpdateRecovery = .waiting(error.localizedDescription, canOpenUpdater: false)
-            }
+            result = .unavailable("Could not verify Roblox Player. Check your connection and installation, then try again.")
         }
+        guard playerCheckID == checkID else { return false }
+        playerStatus = Task.isCancelled ? previous : result
+        return !Task.isCancelled
     }
 
     var isBusyWithRoblox: Bool {
@@ -955,11 +1021,47 @@ final class AccountStore: ObservableObject {
         robloxUpdateRecovery = nil
     }
 
+    // Internal batch bookkeeping must not invalidate a retry it just produced.
+    private func applyBatchState(_ update: () -> Void) {
+        applyingBatchState = true
+        defer { applyingBatchState = false }
+        update()
+    }
+
+    func invalidateLaunchRetries() {
+        guard !applyingBatchState else { return }
+        launchSelectionID = UUID()
+        retryTask?.cancel()
+        lastBatchRetry = nil
+        dismissBatchReview()
+        cancelRobloxUpdateRecovery()
+    }
+
+    private func runRetry(_ body: @escaping @MainActor () async -> Void) async {
+        guard retryTask == nil, !Task.isCancelled else { return }
+        let task = Task { @MainActor in
+            guard !Task.isCancelled else { return }
+            await body()
+        }
+        retryTask = task
+        defer { retryTask = nil }
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
     func retryAfterRobloxUpdate() async {
         guard robloxUpdateRecovery == .ready, !isBusyWithRoblox else { return }
         let retries = Array(updateRetries.values)
         cancelRobloxUpdateRecovery()
-        for retry in retries { await retry() }
+        await runRetry {
+            for retry in retries {
+                guard !Task.isCancelled else { return }
+                await retry()
+            }
+        }
     }
 
     private func offerUpdateRecovery(
@@ -968,14 +1070,18 @@ final class AccountStore: ObservableObject {
         retry: @escaping @MainActor () async -> Void
     ) -> Bool {
         guard let error, error.blocksLaunchForUpdate else { return false }
+        playerCheckID = UUID()
         updateRetries[accountIDs] = retry
         updateRecoveryID = UUID()
         if error == .robloxUpdateOpened {
+            playerStatus = .updating
             robloxUpdateRecovery = .waiting("Let Roblox finish updating, then quit Roblox and check again.", canOpenUpdater: false)
-        } else if error == .robloxUpdateRequired {
-            robloxUpdateRecovery = .waiting("Quit all Roblox clients, then open the Roblox updater.", canOpenUpdater: true)
         } else {
-            robloxUpdateRecovery = .waiting(error.localizedDescription, canOpenUpdater: true)
+            let message = error == .robloxUpdateRequired
+                ? "Roblox needs an update. Finish any active games before opening the updater."
+                : error.localizedDescription
+            playerStatus = .outdated(message)
+            robloxUpdateRecovery = .waiting(message, canOpenUpdater: true)
         }
         return true
     }
@@ -991,7 +1097,9 @@ final class AccountStore: ObservableObject {
 
     func retryLastBatch() async {
         guard canRetryLastBatch, let lastBatchRetry else { return }
-        await retryBatch(lastBatchRetry)
+        await runRetry { [weak self] in
+            _ = await self?.retryBatch(lastBatchRetry)
+        }
     }
 
     var batchReviewID: UUID? {
@@ -1017,15 +1125,18 @@ final class AccountStore: ObservableObject {
         let originalRequest = request
         request.accountIDs = ready
         dismissBatchReview()
-        guard await retryBatch(request, refreshRunning: false) else { return }
+        let selectionID = launchSelectionID
+        guard await retryBatch(request, refreshRunning: false), selectionID == launchSelectionID else { return }
         lastBatchResults.merge(previousResults) { current, _ in current }
         if !originalRequest.preserveSession {
             batchStates.merge(previousResults) { current, _ in current }
             batchSelectedIDs.formUnion(deferred.subtracting(runningAccountIDs))
-            batchWindowArrangement = originalRequest.windowArrangement
-            batchLaunchSettingsOverride = originalRequest.settings
-            batchAccountGames = originalRequest.accountGames
-            batchAccountSettings = originalRequest.accountSettings
+            applyBatchState {
+                batchWindowArrangement = originalRequest.windowArrangement
+                batchLaunchSettingsOverride = originalRequest.settings
+                batchAccountGames = originalRequest.accountGames
+                batchAccountSettings = originalRequest.accountSettings
+            }
         }
         request = originalRequest
         request.accountIDs = deferred.union(lastBatchRetry?.accountIDs ?? [])
@@ -1036,17 +1147,19 @@ final class AccountStore: ObservableObject {
     private func retryBatch(_ request: BatchRetry, refreshRunning: Bool = true) async -> Bool {
         guard !isBusyWithRoblox else { return false }
         if refreshRunning { await refreshRunningInstances() }
-        guard !isBusyWithRoblox else { return false }
+        guard !Task.isCancelled, !isBusyWithRoblox else { return false }
         let eligible = accounts.filter { request.accountIDs.contains($0.id) && !isRunning($0) }
         guard !eligible.isEmpty else { return false }
         batchSelectedIDs = Set(eligible.map(\.id))
         batchStates.removeAll()
-        batchWindowArrangement = request.windowArrangement
-        batchLaunchSettingsOverride = request.settings
-        batchAccountGames = request.accountGames
-        batchAccountSettings = request.accountSettings
-        await executeBatch(request)
-        return true
+        applyBatchState {
+            batchWindowArrangement = request.windowArrangement
+            batchLaunchSettingsOverride = request.settings
+            batchAccountGames = request.accountGames
+            batchAccountSettings = request.accountSettings
+        }
+        await executeBatch(request, isRetry: true)
+        return !Task.isCancelled
     }
 
     private func finishBatch(
@@ -1392,6 +1505,8 @@ final class AccountStore: ObservableObject {
             return
         }
 
+        if retryTask == nil { invalidateLaunchRetries() }
+        let selectionID = launchSelectionID
         isFriendRelayLaunching = true
         friendRelayCancellationRequested = false
         friendRelayUpdateError = nil
@@ -1538,7 +1653,7 @@ final class AccountStore: ObservableObject {
             let message = friendRelayStates[accountID]?.detail ?? "Roblox did not confirm this account in the server."
             return (accountID, .failed(message))
         })
-        if let error = friendRelayUpdateError {
+        if let error = friendRelayUpdateError, selectionID == launchSelectionID, !Task.isCancelled {
             _ = offerUpdateRecovery(error, accountIDs: failedIDs) { [weak self] in
                 guard let self else { return }
                 let available = accountIDs.subtracting(self.runningAccountIDs)
@@ -1976,6 +2091,8 @@ final class AccountStore: ObservableObject {
               !isBatchLaunching,
               !isFriendRelayLaunching,
               appOpeningAccountIDs.isEmpty else { return nil }
+        // A pinned set may change only the accounts, then pause for a server or player.
+        invalidateLaunchRetries()
         runningLaunchSetID = launchSet.id
         defer { runningLaunchSetID = nil }
 
@@ -2347,6 +2464,7 @@ final class AccountStore: ObservableObject {
             try saveAccounts(updated)
             try vault.delete(for: account.id)
             accounts = updated
+            invalidateLaunchRetries()
             forgetSessionAccount(account.id)
             batchSelectedIDs.remove(account.id)
             batchStates[account.id] = nil
@@ -2481,6 +2599,8 @@ final class AccountStore: ObservableObject {
             return
         }
 
+        if retryTask == nil, appOpeningAccountIDs.isEmpty { invalidateLaunchRetries() }
+        let selectionID = launchSelectionID
         appOpeningAccountIDs.insert(account.id)
         launchStatus = "Opening Roblox as @\(account.username)"
         defer { appOpeningAccountIDs.remove(account.id) }
@@ -2533,7 +2653,7 @@ final class AccountStore: ObservableObject {
         } catch {
             launchStatus = "Open failed"
             let accountID = account.id
-            if offerUpdateRecovery(error as? RobloxLaunchError, accountIDs: [accountID], retry: { [weak self] in
+            if selectionID == launchSelectionID, !Task.isCancelled, offerUpdateRecovery(error as? RobloxLaunchError, accountIDs: [accountID], retry: { [weak self] in
                 guard let self, let account = self.accounts.first(where: { $0.id == accountID }),
                       !self.isRunning(account) else { return }
                 await self.launchApp(account: account)
@@ -2582,7 +2702,9 @@ final class AccountStore: ObservableObject {
             notice = Notice(title: "Check the place ID", message: RobloxLaunchError.invalidPlaceID.localizedDescription)
             return
         }
+        if !friendRelayStep, retryTask == nil { invalidateLaunchRetries() }
         isWorking = true
+        let selectionID = launchSelectionID
         launchStatus = "Checking launch details"
         defer { isWorking = false }
 
@@ -2690,7 +2812,7 @@ final class AccountStore: ObservableObject {
                 friendRelayStates[accountID] = .failed("Roblox needs an update.")
                 return
             }
-            if !friendRelayStep, offerUpdateRecovery(error as? RobloxLaunchError, accountIDs: [accountID], retry: { [weak self] in
+            if !friendRelayStep, selectionID == launchSelectionID, !Task.isCancelled, offerUpdateRecovery(error as? RobloxLaunchError, accountIDs: [accountID], retry: { [weak self] in
                 guard let self, let account = self.accounts.first(where: { $0.id == accountID }),
                       !self.isRunning(account) else { return }
                 await self.launch(
@@ -2747,6 +2869,7 @@ final class AccountStore: ObservableObject {
 
     private func executeBatch(
         _ request: BatchRetry,
+        isRetry: Bool = false,
         skipPublicServerPreflight: Bool = false,
         skipHealthPreflight: Bool = false
     ) async {
@@ -2760,6 +2883,7 @@ final class AccountStore: ObservableObject {
             return
         }
 
+        if !isRetry { invalidateLaunchRetries() }
         let opensAppsOnly = request.game == nil && !request.preserveSession
         let selectedIDs = Set(selectedAccounts.map(\.id))
         isWorking = true
@@ -2770,10 +2894,12 @@ final class AccountStore: ObservableObject {
             if request.preserveSession {
                 batchSelectedIDs.removeAll()
                 batchStates.removeAll()
-                batchWindowArrangement = .savedPlacements
-                batchLaunchSettingsOverride = nil
-                batchAccountGames.removeAll()
-                batchAccountSettings.removeAll()
+                applyBatchState {
+                    batchWindowArrangement = .savedPlacements
+                    batchLaunchSettingsOverride = nil
+                    batchAccountGames.removeAll()
+                    batchAccountSettings.removeAll()
+                }
             }
             isWorking = false
             isBatchLaunching = false
@@ -2784,9 +2910,12 @@ final class AccountStore: ObservableObject {
         batchReadyIDs.removeAll()
         batchPausedForReview = false
         if let game = request.game {
-            batchPlaceID = game.place
-            batchServerSelection = game.server
+            applyBatchState {
+                batchPlaceID = game.place
+                batchServerSelection = game.server
+            }
         }
+        let selectionID = launchSelectionID
         let windowArrangement = request.windowArrangement
         let launchSettings = request.settings
         let accountSettings = request.accountSettings
@@ -2863,6 +2992,7 @@ final class AccountStore: ObservableObject {
                 break
             }
         }
+        guard !Task.isCancelled, selectionID == launchSelectionID else { return }
         if !batchStates.isEmpty {
             let blocked = selectedAccounts.map { account in
                 LaunchOutcome(
@@ -3026,6 +3156,7 @@ final class AccountStore: ObservableObject {
         }
 
         saveSessionEntries(sessionEntries, preservingPrevious: request.preserveSession)
+        guard !Task.isCancelled, selectionID == launchSelectionID else { return }
         finishBatch(outcomes, request: request)
         let failures = outcomes.filter { $0.errorMessage != nil }
         if failures.isEmpty {
@@ -3045,10 +3176,12 @@ final class AccountStore: ObservableObject {
                 }
             }
             showWindowPlacementNoticeIfNeeded(placementResults)
-            batchWindowArrangement = .savedPlacements
-            batchLaunchSettingsOverride = nil
-            batchAccountGames.removeAll()
-            batchAccountSettings.removeAll()
+            applyBatchState {
+                batchWindowArrangement = .savedPlacements
+                batchLaunchSettingsOverride = nil
+                batchAccountGames.removeAll()
+                batchAccountSettings.removeAll()
+            }
         } else {
             batchSelectedIDs = Set(failures.map(\.accountID))
             batchStates = batchStates.filter { batchSelectedIDs.contains($0.key) }
