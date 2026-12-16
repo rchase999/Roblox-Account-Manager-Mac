@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.4.0 Community RC 1 - 2026-12-16
+
+Organize your Game Library and choose accounts for a launch more quickly.
+
+### What changed
+
+- Sort favorites and recents by name, last use, or launch count. View launch details and copy the public game link.
+- Filter accounts by name, alias, or group. Select matching accounts together and review the total before launching.
+- Remove one recent game or clear the games shown by a search. Favorites, private servers, and Launch Sets stay saved.
+- Open localized Roblox game links and look up games even when the thumbnail service is offline. Editing the link clears stale results.
+- Keep favorites consistent when saving fails and preserve launch history when adding an existing game.
+
+### Switching from 1.3.0
+
+Community uses its own app, data folder, Keychain entries, and update channel. To transfer settings, export a metadata backup from 1.3.0 and import it in **Diagnostics and Backup**. Sign in again for each account. A standard backup omits sign-ins, notes, and private links.
+
 ## 1.3.0 - 2026-11-21
 
 Set up, launch, and restore a full Roblox session.

@@ -5,11 +5,11 @@ Requires macOS 13 or later and Xcode with the macOS 26 SDK or newer. The app use
 ## Build
 
 ```sh
-git clone https://github.com/intraducine/Roblox-Account-Manager-Mac.git
+git clone --branch release/1.4.0 https://github.com/rchase999/Roblox-Account-Manager-Mac.git
 cd Roblox-Account-Manager-Mac
 swift test --parallel
 RAM_ALLOW_AD_HOC_BUILD=1 ./scripts/build-app.sh
-open "dist/Roblox Account Manager.app"
+open "dist/Roblox Account Manager Community.app"
 ```
 
 `VERSION` sets the app version; `packaging/Info.plist` sets the build number. For a local signing identity, set `RAM_SIGNING_IDENTITY`. Project-signed builds also need `RAM_EXPECTED_PROJECT_CERT_SHA256`.
@@ -29,7 +29,7 @@ The smoke test replaces the app in `dist` with an ad hoc-signed build and uses e
 
 ## Release
 
-On the release Mac, set up the project signing identity and update key once:
+In an interactive desktop session on the release Mac, set up the Community signing identity and Secure Enclave update key once. Keep both for future releases. The packaging script embeds the public key in the signed app. Local ad hoc builds use manual updates.
 
 ```sh
 ./scripts/create-project-signing-identity.sh
@@ -50,12 +50,12 @@ Prepare a notes file with one short opening sentence and two to five bullets und
 
 ```sh
 release_version=$(tr -d '[:space:]' < VERSION)
-gh release create "v$release_version" dist/Roblox-Account-Manager-for-Mac-"$release_version".zip{,.sha256,.sig} \
-    --title "Roblox Account Manager for Mac $release_version" \
+gh release create --repo rchase999/Roblox-Account-Manager-Mac "v$release_version" dist/Roblox-Account-Manager-for-Mac-"$release_version".zip{,.sha256,.sig} \
+    --title "Roblox Account Manager Community for Mac $release_version" \
     --notes-file /path/to/release-notes.md \
     --latest
 ```
 
 Read the published release back, download its assets, and verify them. Keep the updater's signature checks, backup, installation validation, and restore path intact.
 
-Run `scripts/test-keychain-continuity.sh` on the signing Mac to verify two signed updates against an isolated macOS Keychain. The signed Keychain service archive in `packaging` is reused byte for byte so its approval survives app updates. Changing the service binary or its signature requires a new Keychain approval.
+Run `scripts/test-keychain-continuity.sh` on the signing Mac to verify two signed updates against an isolated macOS Keychain. The Community build compiles its Keychain helper from source and signs it with the same project identity as the app. Changes to the helper or its signature may require new Keychain approval.

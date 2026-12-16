@@ -2,18 +2,21 @@
 
 ## Install and update
 
-1. Download the ZIP from the [latest release](https://github.com/intraducine/Roblox-Account-Manager-Mac/releases/latest).
-2. Extract it and move the app to Applications.
+The 1.4.0 Community candidate is available to [build locally](DEVELOPMENT.md). Local builds use manual updates. For project-signed builds, use [Community releases](https://github.com/rchase999/Roblox-Account-Manager-Mac/releases) and move **Roblox Account Manager Community.app** to Applications.
 
-If macOS blocks the app because it is not notarized by Apple, open **System Settings > Privacy & Security** and select **Open Anyway**. If macOS says the app is damaged, download it again from the latest release and replace your copy. If the warning persists or macOS says the app is harmful, do not open it; report the warning on GitHub.
-
-For updates, choose **Roblox Account Manager > Check for Updates**. If needed, replace the app with the release ZIP. Your saved accounts stay available.
+Community uses its own local storage. To transfer settings, export metadata in **Diagnostics and Backup** in the original app and import the backup in Community. Sign in again for each account.
 
 ## Accounts and games
 
 Select **Add Account**, sign in, and save. Select accounts, choose a game, and select **Launch Game** or **Launch Accounts**. Use **Open Roblox App** to open Roblox without joining a game.
 
 Sign-ins and notes stay in Keychain. Removing an account deletes its saved sign-in and note.
+
+## Game Library
+
+Open **Tools → Game Library**. Use **Organize** to sort each section or clear the recent games matching your search. Right-click a recent game to remove just that entry. Favorites and saved private servers stay available.
+
+Select a game to see its launch count and last launch time. **Copy Game Link** copies the public game page even when a private server is selected. Filter accounts by name, alias, or group. **Select Shown** adds matching accounts that are not running. The count includes selections hidden by the filter. **Clear All** resets the selection.
 
 ## Layouts and shortcuts
 

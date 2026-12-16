@@ -23,7 +23,7 @@ The server may be full or closed, or an account may not have access. Refresh the
 
 ## An update cannot be installed
 
-If the updater cannot install a release, download the [latest release](https://github.com/intraducine/Roblox-Account-Manager-Mac/releases/latest), extract it, and replace the manager in Applications. If the manager cannot write to its current location, move it to Applications and try again. Saved accounts stay available.
+If the updater cannot install a release, download the [latest release](https://github.com/rchase999/Roblox-Account-Manager-Mac/releases), extract it, and replace the manager in Applications. If the manager cannot write to its current location, move it to Applications and try again. Saved accounts stay available.
 
 ## Keychain asks for access
 

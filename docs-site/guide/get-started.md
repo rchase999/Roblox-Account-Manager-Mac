@@ -8,13 +8,13 @@ You need macOS 13 or later and Roblox installed at `/Applications/Roblox.app`. T
 
 ## Install the manager
 
-1. Download the ZIP from the [latest release](https://github.com/intraducine/Roblox-Account-Manager-Mac/releases/latest).
-2. Extract the ZIP and move **Roblox Account Manager.app** to Applications.
+1. Download the ZIP from the [latest release](https://github.com/rchase999/Roblox-Account-Manager-Mac/releases).
+2. Extract the ZIP and move **Roblox Account Manager Community.app** to Applications.
 3. Open the manager.
 
 macOS may block the first launch because the app is not notarized by Apple. To open it, go to **System Settings > Privacy & Security** and select **Open Anyway**.
 
-If macOS says the app is damaged, download it again from the [latest release](https://github.com/intraducine/Roblox-Account-Manager-Mac/releases/latest) and replace your copy. If macOS still reports damage or warns that the app is harmful, do not open it. Report the warning on the [project’s GitHub page](https://github.com/intraducine/Roblox-Account-Manager-Mac/issues).
+If macOS says the app is damaged, download it again from the [latest release](https://github.com/rchase999/Roblox-Account-Manager-Mac/releases) and replace your copy. If macOS still reports damage or warns that the app is harmful, do not open it. Report the warning on the [project’s GitHub page](https://github.com/rchase999/Roblox-Account-Manager-Mac/issues).
 
 ## Add an account
 

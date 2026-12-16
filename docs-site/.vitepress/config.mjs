@@ -1,7 +1,7 @@
 import { defineConfig } from 'vitepress'
 
 export default defineConfig({
-  title: 'Roblox Account Manager',
+  title: 'Roblox Account Manager Community',
   description: 'Documentation for Roblox Account Manager for Mac.',
   base: '/Roblox-Account-Manager-Mac/',
   cleanUrls: true,
@@ -10,7 +10,7 @@ export default defineConfig({
     nav: [
       { text: 'User guide', link: '/guide/get-started' },
       { text: 'Development', link: '/developer/architecture' },
-      { text: 'Download', link: 'https://github.com/intraducine/Roblox-Account-Manager-Mac/releases/latest' }
+      { text: 'Download', link: 'https://github.com/rchase999/Roblox-Account-Manager-Mac/releases' }
     ],
     sidebar: [
       { text: 'Using the app', items: [
@@ -41,6 +41,6 @@ export default defineConfig({
         }
       }
     },
-    socialLinks: [{ icon: 'github', link: 'https://github.com/intraducine/Roblox-Account-Manager-Mac' }]
+    socialLinks: [{ icon: 'github', link: 'https://github.com/rchase999/Roblox-Account-Manager-Mac' }]
   }
 })

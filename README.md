@@ -1,24 +1,16 @@
-# Roblox Account Manager for Mac
+# Roblox Account Manager Community for Mac
 
-![macOS](https://img.shields.io/badge/macOS-supported-black?style=for-the-badge&logo=apple)
-![Release](https://img.shields.io/github/v/release/intraducine/Roblox-Account-Manager-Mac?style=for-the-badge)
-![Downloads](https://img.shields.io/github/downloads/intraducine/Roblox-Account-Manager-Mac/total?style=for-the-badge)
-![Stars](https://img.shields.io/github/stars/intraducine/Roblox-Account-Manager-Mac?style=for-the-badge)
-![License](https://img.shields.io/github/license/intraducine/Roblox-Account-Manager-Mac?style=for-the-badge)
+This independent fork of [intraducine’s Mac port](https://github.com/intraducine/Roblox-Account-Manager-Mac) runs several Roblox accounts on one Mac. Each account has a separate Roblox app copy and data folder. Sign-ins and profile notes stay in macOS Keychain.
 
-Run several Roblox accounts on one Mac, with a separate Roblox app copy and data folder for each account. Sign-ins and profile notes stay in macOS Keychain.
-
-**[Download the latest release](https://github.com/intraducine/Roblox-Account-Manager-Mac/releases/latest)** · [User guide](docs/USER_GUIDE.md) · [Build from source](docs/DEVELOPMENT.md)
+**1.4.0 release candidate** · [What changed](CHANGELOG.md) · [User guide](docs/USER_GUIDE.md) · [Build from source](docs/DEVELOPMENT.md)
 
 ## Install
 
-You need **macOS 13 or newer** and Roblox at `/Applications/Roblox.app`. Release builds support Apple silicon and Intel Macs.
+You need **macOS 13 or newer** and Roblox at /Applications/Roblox.app. The universal build supports Apple silicon and Intel.
 
-1. Download the release ZIP.
-2. Extract the ZIP and move **Roblox Account Manager.app** to Applications.
-3. Open the manager. If macOS blocks the first launch, follow the [first-launch steps](docs/USER_GUIDE.md#install-and-update).
+Build this candidate using the [development guide](docs/DEVELOPMENT.md). Project-signed packages will appear under [Community releases](https://github.com/rchase999/Roblox-Account-Manager-Mac/releases).
 
-For later updates, choose **Roblox Account Manager > Check for Updates**. If an older manager rejects the update, follow the [manual update steps](docs/USER_GUIDE.md#install-and-update).
+Community can run alongside the original manager. It keeps separate accounts, Keychain entries, and settings. Use **Diagnostics and Backup** to transfer metadata, then sign in again.
 
 ## Start playing
 
