@@ -128,26 +128,6 @@ struct BatchLaunchBar: View {
         .sheet(isPresented: $showsSaveLaunchSet) {
             saveLaunchSetSheet
         }
-        .sheet(isPresented: $store.showsBatchPublicServers) {
-            if let numericPlaceID {
-                NavigationStack {
-                    PublicServerListView(
-                        store: store, placeID: numericPlaceID,
-                        requiredSpaces: max(1, sharedAccountCount)
-                    ) { server in
-                        serverSelection = server
-                        store.showsBatchPublicServers = false
-                    }
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button("Cancel") { store.showsBatchPublicServers = false }
-                                .keyboardShortcut(.cancelAction)
-                        }
-                    }
-                }
-                .adaptiveSheet(width: 680, height: 560)
-            }
-        }
     }
 
     private var appOnlyRow: some View {

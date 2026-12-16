@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import RAMacCore
 
@@ -160,7 +161,14 @@ final class AccountStore: ObservableObject {
     @Published var batchServerSelection = RobloxServerSelection.automatic {
         didSet { if oldValue != batchServerSelection { invalidateLaunchRetries() } }
     }
-    @Published var showsBatchPublicServers = false
+    @Published private(set) var launchReview: LaunchReview?
+    @Published private(set) var launchReviewRequestID: UUID?
+    @Published private(set) var isCheckingLaunchReview = false
+    @Published private(set) var pendingBrowseID: UUID?
+    private(set) var pendingBrowsePlaceID: Int64 = 0
+    private(set) var pendingBrowseCount = 0
+    private var reviewRequest: ReviewRequest?
+    private var reviewIdentity: ReviewIdentity?
     @Published private(set) var launchSetPlayerAccounts: Set<UUID>?
     @Published private(set) var isBatchLaunching = false
     @Published private(set) var isOpeningSelectedApps = false
@@ -739,7 +747,6 @@ final class AccountStore: ObservableObject {
         invalidateLaunchRetries()
         batchAccountGames.removeAll()
         batchAccountSettings.removeAll()
-        showsBatchPublicServers = false
         batchWindowArrangement = .savedPlacements
         batchLaunchSettingsOverride = nil
         updateBatchSelectionStatus()
@@ -1028,6 +1035,7 @@ final class AccountStore: ObservableObject {
 
     func invalidateLaunchRetries() {
         guard !applyingBatchState else { return }
+        clearLaunchReview()
         launchSelectionID = UUID()
         retryTask?.cancel()
         lastBatchRetry = nil
@@ -2082,79 +2090,262 @@ final class AccountStore: ObservableObject {
         }
     }
 
+    // MARK: Saved launch review
+
+    private struct ReviewRequest {
+        let id: UUID
+        let set: LaunchSet
+        var publicSelection: RobloxServerSelection?
+        var repairs: [UUID: LaunchSetGame] = [:]
+    }
+
+    private struct ReviewIdentity: Equatable {
+        let destinations: [UUID: BatchDestination]
+        let placements: [WindowLayoutAssignment]
+        // Distinguish two private rooms in the same game without retaining
+        // the resolved access grant between checks.
+        let privateServers: [UUID: SHA256.Digest]
+    }
+
+    private func clearLaunchReview() {
+        reviewRequest = nil
+        reviewIdentity = nil
+        launchReview = nil
+        launchReviewRequestID = nil
+        pendingBrowseID = nil
+        isCheckingLaunchReview = false
+    }
+
+    func cancelLaunchReview(id: UUID) {
+        guard launchReview?.id == id || launchReviewRequestID == id else { return }
+        clearLaunchReview()
+    }
+
+    private func requestedIDs(for set: LaunchSet) -> Set<UUID> {
+        Set(set.accountIDs).union(accounts.filter { account in
+            set.groupNames.contains { account.belongs(to: $0) }
+        }.map(\.id))
+    }
+
     @discardableResult
     func runLaunchSet(_ launchSet: LaunchSet, requestID: UUID = UUID()) async -> LaunchSetNextStep? {
-        guard runningLaunchSetID == nil,
-              !isWorking,
-              !isBatchLaunching,
-              !isFriendRelayLaunching,
-              appOpeningAccountIDs.isEmpty else { return nil }
-        // A pinned set may change only the accounts, then pause for a server or player.
+        guard !Task.isCancelled, runningLaunchSetID == nil, !isBusyWithRoblox else { return nil }
         invalidateLaunchRetries()
         runningLaunchSetID = launchSet.id
         defer { runningLaunchSetID = nil }
 
-        let groupAccountIDs = Set(accounts.filter { account in
-            launchSet.groupNames.contains { account.belongs(to: $0) }
-        }.map(\.id))
-        let requested = Set(launchSet.accountIDs).union(groupAccountIDs)
-        let needsChoice = accounts.contains { account in
-            guard requested.contains(account.id), !isRunning(account) else { return false }
-            if let game = launchSet.accountGames[account.id], game.placeID > 0 {
-                return game.needsServerChoice(in: privateServers)
-            }
-            return launchSet.needsSharedServerChoice
-        }
-        guard !needsChoice else {
-            notice = Notice(
-                title: "Choose a server",
-                message: "Open Launch Sets and choose a shared server or update Per-Account Options."
-            )
-            return nil
-        }
-        batchStates.removeAll()
-        batchReadyIDs.removeAll()
-        batchPausedForReview = false
-        batchSelectedIDs = Set(accounts.filter { requested.contains($0.id) && !isRunning($0) }.map(\.id))
-        updateBatchSelectionStatus()
-        guard !batchSelectedIDs.isEmpty else {
-            notice = Notice(title: "No accounts are ready", message: "Every account in this Launch Set is missing or already running.")
-            return nil
-        }
-        batchWindowArrangement = launchSet.windowArrangement
-        batchLaunchSettingsOverride = launchSet.launchSettings
-        batchAccountGames = launchSet.accountGames
-        batchAccountSettings = launchSet.accountSettings
-        let sharedPlace = launchSet.placeID > 0 ? String(launchSet.placeID) : ""
-        batchPlaceID = sharedPlace
-        batchServerSelection = .automatic
-        showsBatchPublicServers = false
+        let requested = requestedIDs(for: launchSet)
+        let eligible = Set(accounts.filter { requested.contains($0.id) && !isRunning($0) }.map(\.id))
+        let shared = eligible.filter { (launchSet.accountGames[$0]?.placeID ?? 0) <= 0 }
         launchSetPlayerAccounts = nil
-        if sharedPlace.isEmpty || LaunchSetGame.covers(batchSelectedIDs, games: launchSet.accountGames) {
-            await launchBatch(placeText: sharedPlace, server: .automatic, requestID: requestID)
-            return nil
-        }
-        switch launchSet.serverStrategy {
-        case .robloxChooses:
-            await launchBatch(placeText: sharedPlace, server: .automatic, requestID: requestID)
-        case .privateServerLink(let link):
-            batchServerSelection = .privateLink(link)
-            await launchBatch(placeText: sharedPlace, server: batchServerSelection, requestID: requestID)
-        case .browseBeforeLaunch:
-            showsBatchPublicServers = true
-            return .browsePublicServers
-        case .joinPlayer:
-            guard batchSelectedIDs.allSatisfy({ (launchSet.accountGames[$0]?.placeID ?? 0) <= 0 }) else {
-                notice = Notice(
-                    title: "Choose a different server option",
-                    message: "Choose a player works when all accounts use the same game."
-                )
+        if launchSet.serverStrategy == .joinPlayer, !launchSet.needsSharedServerChoice, !shared.isEmpty {
+            guard shared == eligible else {
+                notice = Notice(title: "Choose a different server option",
+                                message: "Choose a player works when all accounts use the same game.")
                 return nil
             }
-            launchSetPlayerAccounts = batchSelectedIDs
+            batchSelectedIDs = eligible
+            batchWindowArrangement = launchSet.windowArrangement
+            batchLaunchSettingsOverride = launchSet.launchSettings
+            batchAccountGames = launchSet.accountGames
+            batchAccountSettings = launchSet.accountSettings
+            batchPlaceID = String(launchSet.placeID)
+            batchServerSelection = .automatic
+            launchSetPlayerAccounts = eligible
             return .choosePlayer
         }
+
+        let source = ReviewRequest(id: requestID, set: launchSet)
+        reviewRequest = source
+        launchReviewRequestID = requestID
+        if launchSet.serverStrategy == .browseBeforeLaunch, !launchSet.needsSharedServerChoice,
+           launchSet.placeID > 0, !shared.isEmpty {
+            pendingBrowsePlaceID = launchSet.placeID
+            pendingBrowseCount = shared.count
+            pendingBrowseID = requestID
+            return .browsePublicServers
+        }
+        await evaluateReview(source)
         return nil
+    }
+
+    func reviewBrowsedServer(id: UUID, server: RobloxServerSelection) async {
+        guard pendingBrowseID == id, var source = reviewRequest, source.id == id,
+              case .publicInstance = server, !isBusyWithRoblox else { return }
+        pendingBrowseID = nil
+        source.publicSelection = server
+        reviewRequest = source
+        await evaluateReview(source)
+    }
+
+    func chooseLaunchReviewServer(id: UUID, accountID: UUID, privateServerID: UUID?) async {
+        guard !isCheckingLaunchReview, !isBusyWithRoblox, var source = reviewRequest,
+              let review = launchReview, review.id == id,
+              let row = review.rows.first(where: { $0.id == accountID }), row.canChooseServer,
+              let placeID = row.placeID else { return }
+        let choice = LaunchSetGame(placeID: placeID, privateServerID: privateServerID)
+        guard !choice.needsServerChoice(in: privateServers) else { return }
+        source.repairs[accountID] = choice
+        reviewRequest = source
+        await evaluateReview(source)
+    }
+
+    func recheckLaunchReview(id: UUID) async {
+        guard launchReview?.id == id, let source = reviewRequest else { return }
+        await evaluateReview(source)
+    }
+
+    func confirmLaunchReview(id: UUID) async {
+        guard let review = launchReview, review.id == id, !review.readyIDs.isEmpty,
+              review.playerIssue == nil, let source = reviewRequest else { return }
+        await evaluateReview(source, approving: review)
+    }
+
+    private func reviewBatch(_ source: ReviewRequest) -> BatchRetry {
+        let set = source.set
+        let server: RobloxServerSelection
+        if set.needsSharedServerChoice {
+            server = .privateLink("")
+        } else {
+            switch set.serverStrategy {
+            case .robloxChooses: server = .automatic
+            case .privateServerLink(let link): server = .privateLink(link)
+            case .browseBeforeLaunch: server = source.publicSelection ?? .privateLink("")
+            case .joinPlayer: server = .privateLink("")
+            }
+        }
+        let ids = requestedIDs(for: set)
+        let games = set.accountGames.merging(source.repairs) { _, choice in choice }
+        let placeID = set.placeID > 0 ? set.placeID : nil
+        return BatchRetry(
+            id: source.id, accountIDs: ids,
+            windowArrangement: set.windowArrangement, settings: set.launchSettings ?? launchSettings,
+            game: (placeID.map(String.init) ?? "", server, true),
+            destinations: batchDestinations(ids: ids, games: games, placeID: placeID, server: server),
+            accountGames: games, accountSettings: set.accountSettings
+        )
+    }
+
+    private var reviewPlayerIssue: String? {
+        switch playerStatus {
+        case .ready: return nil
+        case .unchecked, .checking: return "Recheck when Player verification is complete."
+        case .missing: return "Install Roblox Player in Applications, then recheck."
+        case .updating: return "Finish updating Roblox Player, then recheck."
+        case .unavailable(let message), .outdated(let message): return message
+        }
+    }
+
+    private func evaluateReview(_ source: ReviewRequest, approving: LaunchReview? = nil) async {
+        guard !isCheckingLaunchReview, !isBusyWithRoblox, !Task.isCancelled else { return }
+        isCheckingLaunchReview = true
+        defer {
+            if launchReviewRequestID == source.id {
+                isCheckingLaunchReview = false
+                if Task.isCancelled || launchReview == nil { clearLaunchReview() }
+            }
+        }
+        let running = await launcher.runningAccountIDs(from: accounts.map(\.id))
+        guard launchReviewRequestID == source.id, !Task.isCancelled else { return }
+        runningAccountIDs = running
+        await checkPlayer(openUpdater: false)
+        guard launchReviewRequestID == source.id, !Task.isCancelled else { return }
+
+        var request = reviewBatch(source)
+        let selected = accounts.filter { request.accountIDs.contains($0.id) && !isRunning($0) }
+        let checks = await checkBatch(request, selectedAccounts: selected)
+        guard launchReviewRequestID == source.id, !Task.isCancelled, !isBusyWithRoblox else { return }
+        let placements = request.windowArrangement.effectiveAssignments(
+            savedAssignments: windowLayout.savedAssignments(for: request.accountIDs), accountIDs: request.accountIDs
+        )
+        let identity = ReviewIdentity(
+            destinations: checks.destinations, placements: placements,
+            privateServers: checks.privateTargets.compactMapValues { resolved in
+                guard case .privateServer(_, let linkCode) = resolved.target else { return nil }
+                return SHA256.hash(data: Data(linkCode.utf8))
+            }
+        )
+        var review = makeLaunchReview(
+            source: source, request: request, checks: checks, placements: placements,
+            checkedIDs: Set(selected.map(\.id))
+        )
+
+        // Revalidation and execution share one set of freshly checked targets.
+        // Do not resolve the share link a third time after approval.
+        if let approving, approving.rows == review.rows, review.playerIssue == nil,
+           reviewIdentity == identity, launchReview?.id == approving.id {
+            request.accountIDs = approving.readyIDs
+            clearLaunchReview()
+            batchSelectedIDs = request.accountIDs
+            await executeBatch(request, verified: checks)
+            return
+        }
+        if approving != nil {
+            review.notice = "Something changed. Review the updated accounts and destinations before launching."
+        }
+        reviewIdentity = identity
+        launchReview = review
+    }
+
+    private func makeLaunchReview(
+        source: ReviewRequest, request: BatchRetry, checks: BatchChecks,
+        placements: [WindowLayoutAssignment], checkedIDs: Set<UUID>
+    ) -> LaunchReview {
+        let byID = Dictionary(uniqueKeysWithValues: accounts.map { ($0.id, $0) })
+        let ordered = accounts.lazy.map(\.id).filter { request.accountIDs.contains($0) }
+        let missing = request.accountIDs.subtracting(byID.keys).sorted { $0.uuidString < $1.uuidString }
+        let assignments = Dictionary(placements.map { ($0.accountID, $0) }, uniquingKeysWith: { first, _ in first })
+        let games = Dictionary(experiences.map { ($0.placeID, $0.experienceName) }, uniquingKeysWith: { first, _ in first })
+        let rows = (Array(ordered) + missing).compactMap { id -> LaunchReview.Row? in
+            guard let destination = checks.destinations[id] else { return nil }
+            let account = byID[id]
+            let placeID = checks.privateTargets[id]?.placeID ?? destination.placeID
+            let label: String
+            switch destination.server {
+            case .automatic: label = placeID == nil ? "Open app only" : "Roblox chooses a public server"
+            case .privateLink(let link):
+                if link.isEmpty {
+                    label = "Private server missing"
+                } else if let saved = privateServers.first(where: { $0.link == link }),
+                          let name = LaunchReview.safeServerName(saved) {
+                    label = "Private server · \(name)"
+                } else {
+                    label = "Private server"
+                }
+            case .publicInstance(let jobID, _, _), .manualJob(let jobID):
+                let suffix = UUID(uuidString: jobID).map { " · …\($0.uuidString.suffix(6))" } ?? ""
+                label = "Selected public server" + suffix
+            case .player: label = "Join player"
+            }
+            let status: LaunchReview.Status
+            if account == nil { status = .blocked("Account missing from this library.") }
+            else if runningAccountIDs.contains(id) { status = .running }
+            else if !checkedIDs.contains(id) { status = .blocked("Recheck this account.") }
+            else if placeID == nil && !request.preserveSession { status = .blocked("Choose a game in Launch Sets.") }
+            else if checks.privateDenied.contains(id) { status = .blocked("Check private server access or choose another server.") }
+            else if let message = checks.failures[id]?.errorMessage { status = .blocked(message) }
+            else if reviewPlayerIssue != nil { status = .blocked("Roblox Player needs attention.") }
+            else { status = .ready }
+
+            let placement = assignments[id].map {
+                "\(LaunchReview.safeName($0.displayName) ?? "Display") · \($0.region.title)"
+            } ?? "No placement"
+            let game = request.accountGames[id]
+            let name = placeID.flatMap { games[$0] ?? nil }
+                ?? (game?.placeID == placeID ? game?.name : nil)
+                ?? (source.set.placeID == placeID ? source.set.experienceName : nil)
+            return LaunchReview.Row(
+                id: id, username: account.map { LaunchReview.safeName($0.username) ?? "Account" } ?? "",
+                gameName: name.flatMap(LaunchReview.safeName), placeID: placeID,
+                serverLabel: label, settings: request.accountSettings[id] ?? request.settings,
+                placementLabel: placement, status: status,
+                canChooseServer: account != nil && !runningAccountIDs.contains(id) && placeID != nil
+            )
+        }
+        return LaunchReview(
+            requestID: source.id, title: LaunchReview.safeName(source.set.name) ?? "Launch Set",
+            rows: rows, playerIssue: reviewPlayerIssue
+        )
     }
 
     func takeLaunchSetPlayerAccounts() -> Set<UUID>? {
@@ -2855,21 +3046,9 @@ final class AccountStore: ObservableObject {
             notice = Notice(title: "Choose a game", message: "Choose a shared game or give each account its own game in Per-Account Options.")
             return
         }
-        let targets = Dictionary(uniqueKeysWithValues: batchSelectedIDs.map { id in
-            let destination: BatchDestination
-            if let game = batchAccountGames[id], game.placeID > 0 {
-                guard !game.needsServerChoice(in: privateServers) else {
-                    return (id, BatchDestination(placeID: game.placeID, server: .privateLink("")))
-                }
-                let server = game.privateServerID.map { serverID in
-                    RobloxServerSelection.privateLink(privateServers.first { $0.id == serverID }?.link ?? "")
-                } ?? .automatic
-                destination = BatchDestination(placeID: game.placeID, server: server)
-            } else {
-                destination = BatchDestination(placeID: placeID, server: server)
-            }
-            return (id, destination)
-        })
+        let targets = batchDestinations(
+            ids: batchSelectedIDs, games: batchAccountGames, placeID: placeID, server: server
+        )
         let request = BatchRetry(
             id: requestID,
             accountIDs: batchSelectedIDs,
@@ -2883,8 +3062,116 @@ final class AccountStore: ObservableObject {
         await executeBatch(request, skipPublicServerPreflight: skipPublicServerPreflight, skipHealthPreflight: skipHealthPreflight)
     }
 
+    private func batchDestinations(
+        ids: Set<UUID>, games: [UUID: LaunchSetGame], placeID: Int64?, server: RobloxServerSelection
+    ) -> [UUID: BatchDestination] {
+        Dictionary(uniqueKeysWithValues: ids.map { id in
+            let destination: BatchDestination
+            if let game = games[id], game.placeID > 0 {
+                guard !game.needsServerChoice(in: privateServers) else {
+                    return (id, BatchDestination(placeID: game.placeID, server: .privateLink("")))
+                }
+                let server = game.privateServerID.map { serverID in
+                    RobloxServerSelection.privateLink(privateServers.first { $0.id == serverID }?.link ?? "")
+                } ?? .automatic
+                destination = BatchDestination(placeID: game.placeID, server: server)
+            } else {
+                destination = BatchDestination(placeID: placeID, server: server)
+            }
+            return (id, destination)
+        })
+    }
+
+    private struct BatchChecks {
+        var destinations: [UUID: BatchDestination]
+        var privateTargets: [UUID: ResolvedServerTarget] = [:]
+        var failures: [UUID: BatchLaunchState] = [:]
+        var privateDenied = Set<UUID>()
+        var blockedNotice: Notice?
+    }
+
+    private func checkBatch(
+        _ request: BatchRetry, selectedAccounts: [ManagedAccount],
+        skipPublicServerPreflight: Bool = false,
+        skipHealthPreflight: Bool = false
+    ) async -> BatchChecks {
+        let destinations = request.destinations
+        var result = BatchChecks(destinations: destinations)
+        if !skipHealthPreflight {
+            await checkAccounts(Set(selectedAccounts.map(\.id)))
+            guard !Task.isCancelled else { return result }
+            for account in selectedAccounts {
+                let health = accountHealth[account.id] ?? .unchecked
+                if !health.isReady { result.failures[account.id] = .accountUnavailable(health) }
+            }
+        }
+
+        let candidates = selectedAccounts.filter { result.failures[$0.id] == nil }
+        var groups: [BatchDestination: [ManagedAccount]] = [:]
+        for account in candidates {
+            if let destination = destinations[account.id] {
+                groups[destination, default: []].append(account)
+            }
+        }
+        for (destination, group) in groups {
+            guard let placeID = destination.placeID else { continue }
+            switch destination.server {
+            case .publicInstance(let jobID, _, _) where !skipPublicServerPreflight || destination.allowPublicFallback:
+                let verification = await verifyPublicServer(
+                    placeID: placeID, jobID: jobID, maximumPages: 100, forceRefresh: true
+                )
+                if case .verifiedPublic(let current) = verification, current.openSpaces >= group.count {
+                    continue
+                }
+                if destination.allowPublicFallback {
+                    for account in group { result.destinations[account.id]?.server = .automatic }
+                    continue
+                }
+                if case .verifiedPublic(let current) = verification {
+                    let capacity = max(0, current.openSpaces)
+                    for account in group.dropFirst(capacity) {
+                        result.failures[account.id] = .failed("There is no room for this account in the selected server.")
+                    }
+                    result.blockedNotice = Notice(
+                        title: "The server no longer has enough space",
+                        message: "It has \(capacity) open spaces for \(group.count) accounts. Review the ready accounts before launching."
+                    )
+                } else {
+                    for account in group {
+                        result.failures[account.id] = .failed("Choose another public server.")
+                    }
+                    result.blockedNotice = Notice(
+                        title: "The selected server is no longer public",
+                        message: "Choose another server or let Roblox choose."
+                    )
+                }
+            case .privateLink(let link):
+                guard !link.isEmpty else {
+                    for account in group { result.failures[account.id] = .failed("Choose a saved private server for this account.") }
+                    continue
+                }
+                let prepared = await privateServerTargets(accounts: group, placeID: placeID, selection: destination.server)
+                result.privateTargets.merge(prepared.targets) { current, _ in current }
+                for (id, message) in prepared.failures {
+                    result.failures[id] = .failed(message)
+                    result.privateDenied.insert(id)
+                }
+                if !prepared.failures.isEmpty {
+                    result.blockedNotice = Notice(
+                        title: "Some accounts cannot access this private server",
+                        message: "Review the results before starting the accounts that can join."
+                    )
+                }
+            default:
+                break
+            }
+        }
+        return result
+    }
+
     private func executeBatch(
         _ request: BatchRetry,
+        verified: BatchChecks? = nil,
         isRetry: Bool = false,
         skipPublicServerPreflight: Bool = false,
         skipHealthPreflight: Bool = false
@@ -2935,79 +3222,16 @@ final class AccountStore: ObservableObject {
         let windowArrangement = request.windowArrangement
         let launchSettings = request.settings
         let accountSettings = request.accountSettings
-        if !skipHealthPreflight {
-            await checkAccounts(Set(selectedAccounts.map(\.id)))
-            guard !Task.isCancelled else { return }
-            for account in selectedAccounts {
-                let health = accountHealth[account.id] ?? .unchecked
-                if !health.isReady { batchStates[account.id] = .accountUnavailable(health) }
-            }
+        let checks: BatchChecks
+        if let verified {
+            checks = verified
+        } else {
+            checks = await checkBatch(
+                request, selectedAccounts: selectedAccounts, skipPublicServerPreflight: skipPublicServerPreflight,
+                skipHealthPreflight: skipHealthPreflight
+            )
         }
-
-        let candidates = selectedAccounts.filter { batchStates[$0.id] == nil }
-        var groups: [BatchDestination: [ManagedAccount]] = [:]
-        for account in candidates {
-            if let destination = destinations[account.id] {
-                groups[destination, default: []].append(account)
-            }
-        }
-        var preparedPrivateTargets: [UUID: ResolvedServerTarget] = [:]
-        var checkedDestinations = destinations
-        var privateDenied = Set<UUID>()
-        var blockedNotice: Notice?
-        for (destination, group) in groups {
-            guard let placeID = destination.placeID else { continue }
-            switch destination.server {
-            case .publicInstance(let jobID, _, _) where !skipPublicServerPreflight || destination.allowPublicFallback:
-                let verification = await verifyPublicServer(
-                    placeID: placeID, jobID: jobID, maximumPages: 100, forceRefresh: true
-                )
-                if case .verifiedPublic(let current) = verification, current.openSpaces >= group.count {
-                    continue
-                }
-                if destination.allowPublicFallback {
-                    for account in group { checkedDestinations[account.id]?.server = .automatic }
-                    continue
-                }
-                if case .verifiedPublic(let current) = verification {
-                    let capacity = max(0, current.openSpaces)
-                    for account in group.dropFirst(capacity) {
-                        batchStates[account.id] = .failed("There is no room for this account in the selected server.")
-                    }
-                    blockedNotice = Notice(
-                        title: "The server no longer has enough space",
-                        message: "It has \(capacity) open spaces for \(group.count) accounts. Review the ready accounts before launching."
-                    )
-                } else {
-                    for account in group {
-                        batchStates[account.id] = .failed("Choose another public server.")
-                    }
-                    blockedNotice = Notice(
-                        title: "The selected server is no longer public",
-                        message: "Choose another server or let Roblox choose."
-                    )
-                }
-            case .privateLink(let link):
-                guard !link.isEmpty else {
-                    for account in group { batchStates[account.id] = .failed("Choose a saved private server for this account.") }
-                    continue
-                }
-                let prepared = await privateServerTargets(accounts: group, placeID: placeID, selection: destination.server)
-                preparedPrivateTargets.merge(prepared.targets) { current, _ in current }
-                for (id, message) in prepared.failures {
-                    batchStates[id] = .failed(message)
-                    privateDenied.insert(id)
-                }
-                if !prepared.failures.isEmpty {
-                    blockedNotice = Notice(
-                        title: "Some accounts cannot access this private server",
-                        message: "Review the results before starting the accounts that can join."
-                    )
-                }
-            default:
-                break
-            }
-        }
+        batchStates = checks.failures.filter { selectedIDs.contains($0.key) }
         guard !Task.isCancelled, selectionID == launchSelectionID else { return }
         if !batchStates.isEmpty {
             let blocked = selectedAccounts.map { account in
@@ -3018,10 +3242,10 @@ final class AccountStore: ObservableObject {
             }
             batchReadyIDs = Set(selectedAccounts.filter { batchStates[$0.id] == nil }.map(\.id))
             batchPausedForReview = true
-            batchSelectedIDs.subtract(privateDenied)
+            batchSelectedIDs.subtract(checks.privateDenied)
             batchStatus = "Launch paused. Review the account results."
             finishBatch(blocked, request: request, wasBlockedBeforeLaunch: true)
-            if batchReadyIDs.isEmpty { notice = blockedNotice }
+            if batchReadyIDs.isEmpty { notice = checks.blockedNotice }
             return
         }
 
@@ -3032,8 +3256,8 @@ final class AccountStore: ObservableObject {
         let launcher = self.launcher
         let launchMode = self.launchMode
         let windowLayout = self.windowLayout
-        let privateTargets = preparedPrivateTargets
-        let finalDestinations = checkedDestinations
+        let privateTargets = checks.privateTargets
+        let finalDestinations = checks.destinations
         let total = selectedAccounts.count
 
         batchStates = Dictionary(uniqueKeysWithValues: selectedAccounts.map { ($0.id, .starting) })

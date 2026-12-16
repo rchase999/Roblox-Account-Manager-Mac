@@ -6,7 +6,7 @@ struct LaunchSetsView: View {
     @ObservedObject var store: AccountStore
     @State private var selectedID: UUID?
     @State private var draft: LaunchSet?
-    @State private var reviewedSet: (setID: UUID, requestID: UUID)?
+    @State private var launchReviewID: UUID?
 
     var body: some View {
         NavigationSplitView {
@@ -47,7 +47,7 @@ struct LaunchSetsView: View {
                         Button {
                             run(launchSet)
                         } label: {
-                            Label("Run Launch Set", systemImage: "play.fill")
+                            Label("Review Launch", systemImage: "list.bullet.rectangle")
                         }
 
                         Button(launchSet.isPinned ? "Unpin from Accounts" : "Pin in Accounts") {
@@ -75,7 +75,6 @@ struct LaunchSetsView: View {
                 LaunchSetEditor(
                     store: store,
                     draft: binding(for: draft),
-                    reviewID: reviewedSet?.setID == draft.id ? reviewedSet?.requestID : nil,
                     onRun: run,
                     onSave: {
                         if store.saveLaunchSet(self.draft ?? draft) { selectedID = draft.id }
@@ -95,6 +94,7 @@ struct LaunchSetsView: View {
         }
         .frame(minWidth: 760, minHeight: 480)
         .robloxUpdateRecovery(store)
+        .launchReviewSheet(store: store, requestID: launchReviewID)
         .onChange(of: selectedID) { id in
             guard let id else {
                 draft = nil
@@ -125,13 +125,10 @@ struct LaunchSetsView: View {
               !store.isOpeningSelectedApps else { return }
         selectedID = launchSet.id
         let requestID = UUID()
-        reviewedSet = (launchSet.id, requestID)
+        launchReviewID = requestID
         Task {
-            let nextStep = await store.runLaunchSet(launchSet, requestID: requestID)
-            switch nextStep {
-            case .browsePublicServers: openWindow(id: "accounts")
-            case .choosePlayer: openWindow(id: "joinable-players")
-            case nil: break
+            if await store.runLaunchSet(launchSet, requestID: requestID) == .choosePlayer {
+                openWindow(id: "joinable-players")
             }
         }
     }
@@ -198,7 +195,6 @@ struct LaunchSetsView: View {
 private struct LaunchSetEditor: View {
     @ObservedObject var store: AccountStore
     @Binding var draft: LaunchSet
-    let reviewID: UUID?
     let onRun: (LaunchSet) -> Void
     let onSave: () -> Void
     @State private var placeText: String
@@ -206,12 +202,11 @@ private struct LaunchSetEditor: View {
     @State private var privateLink: String
 
     init(
-        store: AccountStore, draft: Binding<LaunchSet>, reviewID: UUID?,
+        store: AccountStore, draft: Binding<LaunchSet>,
         onRun: @escaping (LaunchSet) -> Void, onSave: @escaping () -> Void
     ) {
         self.store = store
         _draft = draft
-        self.reviewID = reviewID
         self.onRun = onRun
         self.onSave = onSave
         _placeText = State(initialValue: draft.wrappedValue.placeID > 0 ? String(draft.wrappedValue.placeID) : "")
@@ -232,11 +227,6 @@ private struct LaunchSetEditor: View {
             Section {
                 Text("Choose one game for everyone or set a game for each account in Per-Account Options.")
                     .foregroundStyle(.secondary)
-            }
-            if let reviewID, store.batchReviewID == reviewID {
-                Section("Account Results") {
-                    BatchReadinessView(store: store, expectedID: reviewID)
-                }
             }
             Section("Launch Set") {
                 TextField("Name", text: $draft.name)
@@ -357,7 +347,6 @@ private struct LaunchSetEditor: View {
         }
         .formStyle(.grouped)
         .navigationTitle(draft.name)
-        .onChange(of: draft) { _ in dismissPreviousReview() }
         .onChange(of: placeText) { _ in launchTargetChanged() }
         .onChange(of: strategyKind) { _ in launchTargetChanged() }
         .onChange(of: privateLink) { _ in launchTargetChanged() }
@@ -366,7 +355,7 @@ private struct LaunchSetEditor: View {
                 Spacer(minLength: 0)
                 Button("Save Changes") { applyFields(); onSave() }
                     .disabled(!isValid)
-                Button("Run Launch Set") { applyFields(); onRun(draft) }
+                Button(usesSharedGame && strategyKind == "player" ? "Choose a Player" : "Review Launch") { applyFields(); onRun(draft) }
                     .buttonStyle(.borderedProminent)
                     .disabled(!isValid || store.runningLaunchSetID != nil || store.isBusyWithRoblox)
             }
@@ -375,13 +364,8 @@ private struct LaunchSetEditor: View {
         }
     }
 
-    private func dismissPreviousReview() {
-        if let reviewID { store.dismissBatchReview(expectedID: reviewID) }
-    }
-
     private func launchTargetChanged() {
         store.invalidateLaunchRetries()
-        dismissPreviousReview()
     }
 
     private var resolvedAccounts: [ManagedAccount] {

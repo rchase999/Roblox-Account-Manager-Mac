@@ -7,6 +7,7 @@ struct ContentView: View {
     @ObservedObject var store: AccountStore
     @ObservedObject var updater: SoftwareUpdateController
     let performsAutomaticChecks: Bool
+    @State private var launchReviewID: UUID?
     @State private var showsLicense = false
     @State private var pendingRemoval: ManagedAccount?
     @State private var showsFallbackWarning = false
@@ -50,6 +51,7 @@ struct ContentView: View {
             }
         }
         .robloxUpdateRecovery(store)
+        .launchReviewSheet(store: store, requestID: launchReviewID)
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
@@ -207,15 +209,17 @@ struct ContentView: View {
                 Menu("Pinned Launch Sets") {
                     ForEach(store.launchSets.filter(\.isPinned)) { launchSet in
                         Button(launchSet.name) {
+                            let id = UUID()
+                            launchReviewID = id
                             Task {
-                                if await store.runLaunchSet(launchSet) == .choosePlayer {
+                                if await store.runLaunchSet(launchSet, requestID: id) == .choosePlayer {
                                     openWindow(id: "joinable-players")
                                 }
                             }
                         }
                     }
                 }
-                .disabled(store.isBusyWithRoblox)
+                .disabled(store.isBusyWithRoblox || store.runningLaunchSetID != nil)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, AppGeometry.windowEdgeControlInset)
                 .padding(.vertical, 6)

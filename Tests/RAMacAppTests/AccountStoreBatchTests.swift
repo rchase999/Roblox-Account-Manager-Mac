@@ -1360,6 +1360,10 @@ final class AccountStoreBatchTests: XCTestCase {
         let saved = try XCTUnwrap(fixture.store.launchSets.first(where: { $0.id == set.id }))
         XCTAssertTrue(saved.needsSharedServerChoice)
         await fixture.store.runLaunchSet(saved)
+        let shared = try XCTUnwrap(fixture.store.launchReview)
+        XCTAssertTrue(shared.readyIDs.isEmpty)
+        XCTAssertEqual(shared.rows.first?.canChooseServer, true)
+        fixture.store.cancelLaunchReview(id: shared.requestID)
 
         set.chooseSharedServer(.robloxChooses)
         XCTAssertFalse(set.needsSharedServerChoice)
@@ -1368,6 +1372,10 @@ final class AccountStoreBatchTests: XCTestCase {
         XCTAssertTrue(game.needsServerChoice(in: []))
         set.accountGames[id] = game
         await fixture.store.runLaunchSet(set)
+        let individual = try XCTUnwrap(fixture.store.launchReview)
+        XCTAssertTrue(individual.readyIDs.isEmpty)
+        XCTAssertEqual(individual.rows.first?.placeID, 300)
+        await fixture.store.confirmLaunchReview(id: individual.id)
         let attempts = await fixture.launcher.orderedAttemptedAccountIDs()
         XCTAssertTrue(attempts.isEmpty)
         XCTAssertTrue(fixture.store.lastSession.isEmpty)
@@ -1403,6 +1411,12 @@ final class AccountStoreBatchTests: XCTestCase {
         async let secondRun = fixture.store.runLaunchSet(launchSet)
         _ = await (firstRun, secondRun)
 
+        let review = try XCTUnwrap(fixture.store.launchReview)
+        let early = await fixture.launcher.orderedAttemptedAccountIDs()
+        XCTAssertTrue(early.isEmpty)
+        async let firstConfirm: Void = fixture.store.confirmLaunchReview(id: review.id)
+        async let secondConfirm: Void = fixture.store.confirmLaunchReview(id: review.id)
+        _ = await (firstConfirm, secondConfirm)
         let attempts = await fixture.launcher.orderedAttemptedAccountIDs()
         XCTAssertEqual(attempts.count, fixture.accounts.count)
         XCTAssertEqual(Set(attempts), Set(fixture.accounts.map(\.id)))
@@ -1478,15 +1492,28 @@ final class AccountStoreBatchTests: XCTestCase {
 
         fixture.store.batchPlaceID = "222"
         fixture.store.batchServerSelection = .manualJob("previous-job")
-        let nextStep = await fixture.store.runLaunchSet(launchSet)
+        let requestID = UUID()
+        let nextStep = await fixture.store.runLaunchSet(launchSet, requestID: requestID)
 
         XCTAssertEqual(nextStep, .browsePublicServers)
-        XCTAssertEqual(fixture.store.batchPlaceID, "12345")
-        XCTAssertEqual(fixture.store.batchServerSelection, .automatic)
-        XCTAssertTrue(fixture.store.showsBatchPublicServers)
-        XCTAssertEqual(fixture.store.batchSelectedIDs, Set(fixture.accounts.map(\.id)))
-        XCTAssertEqual(fixture.store.batchWindowArrangement, .custom([assignment]))
-        XCTAssertEqual(fixture.store.batchLaunchSettingsOverride, launchSettings)
+        XCTAssertEqual(fixture.store.pendingBrowseID, requestID)
+        XCTAssertEqual(fixture.store.pendingBrowsePlaceID, 12345)
+        XCTAssertEqual(fixture.store.pendingBrowseCount, 3)
+        let server = RobloxServerSelection.publicInstance(
+            jobID: "11111111-2222-3333-4444-555555555555", playing: 2, maxPlayers: 8
+        )
+        await fixture.store.reviewBrowsedServer(id: UUID(), server: server)
+        XCTAssertNil(fixture.store.launchReview)
+        await fixture.store.reviewBrowsedServer(id: requestID, server: server)
+        let review = try XCTUnwrap(fixture.store.launchReview)
+        XCTAssertEqual(review.requestID, requestID)
+        XCTAssertEqual(review.readyIDs, Set(fixture.accounts.map(\.id)))
+        XCTAssertTrue(review.rows.allSatisfy { $0.settings == launchSettings && $0.placeID == 12345 })
+        let assigned = try XCTUnwrap(review.rows.first { $0.id == assignment.accountID })
+        let unassigned = try XCTUnwrap(review.rows.first { $0.id != assignment.accountID })
+        XCTAssertNotEqual(assigned.placementLabel, unassigned.placementLabel)
+        let attempts = await fixture.launcher.orderedAttemptedAccountIDs()
+        XCTAssertTrue(attempts.isEmpty)
     }
 
     func testSavingBatchUsesARepeatableServerChoiceAndPersistsPin() throws {
@@ -1571,13 +1598,16 @@ final class AccountStoreBatchTests: XCTestCase {
         await fixture.store.runLaunchSet(
             LaunchSet(name: "Second game", accountIDs: Array(ids), placeID: 222), requestID: newer
         )
-        XCTAssertEqual(fixture.store.batchReviewID, newer)
+        let review = try XCTUnwrap(fixture.store.launchReview)
+        XCTAssertEqual(review.requestID, newer)
         fixture.store.dismissBatchReview(expectedID: old)
         await fixture.store.launchReadyAccounts(expectedID: old)
+        fixture.store.cancelLaunchReview(id: old)
+        await fixture.store.confirmLaunchReview(id: old)
         let premature = await fixture.launcher.attemptedURLs()
         XCTAssertTrue(premature.isEmpty)
-        XCTAssertEqual(fixture.store.batchReviewID, newer)
-        await fixture.store.launchReadyAccounts(expectedID: newer)
+        XCTAssertEqual(fixture.store.launchReview?.id, review.id)
+        await fixture.store.confirmLaunchReview(id: review.id)
         let launched = await fixture.launcher.attemptedURLs()
         XCTAssertEqual(launched.count, 1)
         XCTAssertTrue(launched.first?.absoluteString.contains("placeId%3D222") == true)
@@ -1739,6 +1769,9 @@ final class AccountStoreBatchTests: XCTestCase {
         let nextStep = await reloaded.runLaunchSet(set)
         XCTAssertNil(nextStep)
         XCTAssertEqual(reloaded.batchPlaceID, "")
+        let review = try XCTUnwrap(reloaded.launchReview)
+        XCTAssertEqual(review.readyIDs, [first, second])
+        await reloaded.confirmLaunchReview(id: review.id)
         let launched = await fixture.launcher.launchesByAccount()
         XCTAssertEqual(Set(launched.keys), [first, second])
         XCTAssertTrue(launched[first]?.url.absoluteString.contains("placeId%3D111") == true)
@@ -1760,6 +1793,9 @@ final class AccountStoreBatchTests: XCTestCase {
             accountSettings: [second.id: quieter]
         )
         await fixture.store.runLaunchSet(launchSet)
+        let review = try XCTUnwrap(fixture.store.launchReview)
+        XCTAssertEqual(review.rows.first(where: { $0.id == second.id })?.settings, quieter)
+        await fixture.store.confirmLaunchReview(id: review.id)
 
         let original = await fixture.launcher.launchesByAccount()
         XCTAssertTrue(original[first.id]?.url.absoluteString.contains("placeId%3D111") == true)
@@ -1984,7 +2020,14 @@ final class AccountStoreBatchTests: XCTestCase {
             await fixture.store.retryLastBatch()
             let attempts = await fixture.launcher.orderedAttemptedAccountIDs()
             XCTAssertEqual(attempts, [first.id])
-            XCTAssertEqual(fixture.store.batchSelectedIDs, [second.id])
+            if strategy == .joinPlayer {
+                XCTAssertEqual(fixture.store.batchSelectedIDs, [second.id])
+            } else {
+                let pending = try XCTUnwrap(fixture.store.pendingBrowseID)
+                XCTAssertEqual(fixture.store.pendingBrowseCount, 1)
+                fixture.store.cancelLaunchReview(id: pending)
+                XCTAssertNil(fixture.store.pendingBrowseID)
+            }
         }
     }
 
@@ -2042,6 +2085,9 @@ final class AccountStoreBatchTests: XCTestCase {
         )
 
         await fixture.store.runLaunchSet(launchSet)
+        let review = try XCTUnwrap(fixture.store.launchReview)
+        XCTAssertTrue(review.rows.allSatisfy { $0.settings == expected })
+        await fixture.store.confirmLaunchReview(id: review.id)
 
         let attemptedSettings = await fixture.launcher.attemptedLaunchSettings()
         XCTAssertEqual(attemptedSettings, Array(repeating: expected, count: fixture.accounts.count))
@@ -2451,7 +2497,7 @@ private actor WebSessionMockAPI: RobloxAPIProviding {
     func privateServerAccessCode(placeID: Int64, linkCode: String, cookie rawCookie: String) async throws -> String { "access" }
 }
 
-private struct ExperienceMetadataMock: ExperienceMetadataProviding {
+struct ExperienceMetadataMock: ExperienceMetadataProviding {
     func metadata(placeID: Int64) async throws -> ExperienceMetadata {
         ExperienceMetadata(
             placeID: placeID,
@@ -2611,6 +2657,17 @@ final class MemoryVault: SecretVault, ProfileNoteVault, @unchecked Sendable {
 }
 
 actor BatchMockAPI: RobloxAPIProviding {
+    private var sharePlaceID: Int64 = 444
+    private var shareResolutions = 0
+    func setSharePlaceID(_ placeID: Int64) { sharePlaceID = placeID }
+    func shareResolutionCount() -> Int { shareResolutions }
+    func privateShareLinkResolution(
+        shareCode: String, cookie rawCookie: String
+    ) async throws -> RobloxPrivateShareLinkResolution {
+        shareResolutions += 1
+        return RobloxPrivateShareLinkResolution(placeID: sharePlaceID, linkCode: "review-private-code")
+    }
+
     private var activeTicketRequests = 0
     private var maximumActiveTicketRequests = 0
     private var publicServerRequests = 0
@@ -2817,6 +2874,10 @@ actor BatchMockLauncher: ParallelRobloxLaunching {
 
     func orderedAttemptedAccountIDs() -> [UUID] { orderedAttempts }
 
+    func simulateRunning(accountID: UUID) {
+        running.insert(accountID)
+    }
+
     func simulateExit(accountID: UUID) {
         running.remove(accountID)
     }
@@ -2843,7 +2904,7 @@ actor BatchMockLauncher: ParallelRobloxLaunching {
     }
 }
 
-private var batchTestDisplay: ConnectedDisplay {
+var batchTestDisplay: ConnectedDisplay {
     ConnectedDisplay(
         id: "batch-display",
         name: "Batch Display",
@@ -2856,19 +2917,19 @@ private var batchTestDisplay: ConnectedDisplay {
     )
 }
 
-private final class BatchMemoryWindowLayoutRepository: WindowLayoutPersisting {
+final class BatchMemoryWindowLayoutRepository: WindowLayoutPersisting {
     private var assignments: [WindowLayoutAssignment] = []
     func load() -> [WindowLayoutAssignment] { assignments }
     func save(_ assignments: [WindowLayoutAssignment]) { self.assignments = assignments }
 }
 
-private struct BatchStaticDisplayProvider: ConnectedDisplayProviding {
+struct BatchStaticDisplayProvider: ConnectedDisplayProviding {
     let snapshotValue: ConnectedDisplaySnapshot
     @MainActor func snapshot() -> ConnectedDisplaySnapshot { snapshotValue }
 }
 
 @MainActor
-private final class BatchAccessibilityPermissionManager: AccessibilityPermissionManaging {
+final class BatchAccessibilityPermissionManager: AccessibilityPermissionManaging {
     private let trusted: Bool
 
     init(trusted: Bool = true) {
@@ -2879,7 +2940,7 @@ private final class BatchAccessibilityPermissionManager: AccessibilityPermission
     func requestAccess() {}
 }
 
-private actor BatchRecordingWindowPlacer: RobloxWindowPlacing {
+actor BatchRecordingWindowPlacer: RobloxWindowPlacing {
     struct Request: Equatable {
         let processIdentifier: Int32
         let request: RobloxWindowPlacementRequest
