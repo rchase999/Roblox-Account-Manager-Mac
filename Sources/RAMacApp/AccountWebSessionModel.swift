@@ -45,6 +45,7 @@ final class AccountWebSessionModel: NSObject, ObservableObject {
     @Published var errorMessage: String?
 
     private(set) weak var webView: WKWebView?
+    var sessionRevision: AccountStore.WebSessionRevision?
     func configure(session: String, destination: URL) -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()

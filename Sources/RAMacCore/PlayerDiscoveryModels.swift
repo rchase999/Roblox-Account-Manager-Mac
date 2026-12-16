@@ -172,6 +172,7 @@ public enum AccountHealth: Equatable, Sendable {
     case ready(lastChecked: Date)
     case signedOut
     case wrongAccount(actualUserID: Int64)
+    case keychainUnavailable
     case networkUnavailable
 
     public var isReady: Bool {

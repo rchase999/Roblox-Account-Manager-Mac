@@ -8,6 +8,8 @@ struct ProfileImportSection: View {
     @State private var draft: AccountStore.ImportDraft?
     @State private var isReading = false
     @State private var message: String?
+    @State private var showsImportedAccounts = true
+    @State private var checkIDs: Set<UUID> = []
 
     var body: some View {
         Section("Import Profiles") {
@@ -24,11 +26,47 @@ struct ProfileImportSection: View {
                 Button("Add Account") { openWindow(id: "add-account") }
             }
             .disabled(isReading)
+            if !store.lastImportedAccountIDs.isEmpty {
+                let pending = store.importedAccountsNeedingAttention
+                if !checkIDs.isEmpty {
+                    let remaining = pending.filter { store.accountHealth[$0.id] == .checking }.count
+                    HStack {
+                        ProgressView().controlSize(.small)
+                        Text("Checking imported sign-ins… \(remaining) remaining")
+                        Spacer()
+                        Button("Cancel Checks") { checkIDs = [] }
+                    }
+                }
+                if pending.isEmpty {
+                    Label("All newly imported accounts are ready.", systemImage: "checkmark.circle")
+                } else {
+                    DisclosureGroup(isExpanded: $showsImportedAccounts) {
+                        LazyVStack(alignment: .leading, spacing: 12) {
+                            ForEach(pending) { account in
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("@\(account.username)").fontWeight(.medium)
+                                    AccountHealthRow(store: store, account: account)
+                                }
+                            }
+                        }
+                    } label: {
+                        Text("\(pending.count) imported \(pending.count == 1 ? "account needs" : "accounts need") attention")
+                            .fontWeight(.medium)
+                    }
+                }
+            }
         }
         .sheet(item: $draft) { draft in
             ProfileImportPreview(store: store, draft: draft) { count in
+                showsImportedAccounts = true
                 message = "Import complete. \(count) new \(count == 1 ? "profile" : "profiles") added. Existing sign-ins and notes were preserved."
+                checkIDs = store.lastImportedAccountIDs
             }
+        }
+        .task(id: checkIDs) { [checkIDs] in
+            guard !checkIDs.isEmpty else { return }
+            await store.checkAccounts(checkIDs)
+            if !Task.isCancelled { self.checkIDs = [] }
         }
     }
 

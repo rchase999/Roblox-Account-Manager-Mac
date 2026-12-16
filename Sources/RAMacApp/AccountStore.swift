@@ -183,6 +183,10 @@ final class AccountStore: ObservableObject {
     @Published private(set) var friendRelayPlayerID: Int64?
     @Published private(set) var friendRelayStates: [UUID: FriendRelayState] = [:]
     @Published private(set) var accountHealth: [UUID: AccountHealth] = [:]
+    @Published private(set) var lastImportedAccountIDs: Set<UUID> = []
+    var importedAccountsNeedingAttention: [ManagedAccount] {
+        accounts.filter { lastImportedAccountIDs.contains($0.id) && accountHealth[$0.id]?.isReady != true }
+    }
     @Published private(set) var launchSets: [LaunchSet] = []
     @Published private(set) var runningLaunchSetID: UUID?
     @Published private(set) var experiences: [ExperienceRecord] = []
@@ -214,6 +218,9 @@ final class AccountStore: ObservableObject {
     private var serverPageCache: [String: PublicServerSnapshot] = [:]
     private let serverCacheLifetime: TimeInterval = 60
     private var didStartInitialAccountCheck = false
+    // A check can supersede another check, but never an in-progress sign-in.
+    private var healthChecks: [UUID: UUID] = [:]
+    private var sessionRequests: [UUID: UUID] = [:]
     private var friendRelayCancellationRequested = false
     private var friendRelayUpdateError: RobloxLaunchError?
     private var lastBatchRetry: BatchRetry?
@@ -399,6 +406,9 @@ final class AccountStore: ObservableObject {
 
     func load() {
         canSaveProtectedData = false
+        healthChecks.removeAll()
+        sessionRequests.removeAll()
+        lastImportedAccountIDs.removeAll()
         do {
             try MetadataImportTransaction(dataDirectory: repository.dataDirectory).recover(vault: vault)
             var storageWarnings: [String] = []
@@ -1149,9 +1159,11 @@ final class AccountStore: ObservableObject {
 
     private func refreshAvatarURLs() async {
         var changed = false
-        for accountID in accounts.map(\.id) {
-            guard let index = accounts.firstIndex(where: { $0.id == accountID }) else { continue }
-            if let url = await api.avatarURL(userID: accounts[index].userID),
+        for account in accounts {
+            let request = sessionRequests[account.id]
+            if let url = await api.avatarURL(userID: account.userID),
+               sessionRequests[account.id] == request,
+               let index = accounts.firstIndex(where: { $0.id == account.id && $0.userID == account.userID }),
                accounts[index].avatarURLString != url.absoluteString {
                 accounts[index].avatarURLString = url.absoluteString
                 changed = true
@@ -1161,8 +1173,12 @@ final class AccountStore: ObservableObject {
     }
 
     func checkAccount(_ account: ManagedAccount) async {
-        accountHealth[account.id] = .checking
-        accountHealth[account.id] = await healthChecker.check(account)
+        await checkAccounts([account.id])
+    }
+
+    private func recordHealth(_ health: AccountHealth, for id: UUID) {
+        healthChecks[id] = nil
+        accountHealth[id] = health
     }
 
     func prepareWebsiteSession(accountID: UUID) async -> Bool {
@@ -1172,6 +1188,7 @@ final class AccountStore: ObservableObject {
     func readyWebsiteAccount(from accountIDs: Set<UUID>) async -> UUID? {
         for account in accounts where accountIDs.contains(account.id) {
             await checkAccount(account)
+            guard !Task.isCancelled else { return nil }
             if accountHealth[account.id]?.isReady == true { return account.id }
         }
         if !accountIDs.isEmpty {
@@ -1184,14 +1201,36 @@ final class AccountStore: ObservableObject {
     }
 
     func checkAccounts(_ accountIDs: Set<UUID>) async {
+        guard !Task.isCancelled, !accountIDs.isEmpty else { return }
         let selected = accounts.filter { accountIDs.contains($0.id) }
-        for account in selected { accountHealth[account.id] = .checking }
+        let request = UUID()
+        for account in selected {
+            healthChecks[account.id] = request
+            accountHealth[account.id] = .checking
+        }
         let checker = healthChecker
         await withTaskGroup(of: (UUID, AccountHealth).self) { group in
-            for account in selected {
+            // Large imports should not queue thousands of concurrent Keychain requests.
+            let concurrencyLimit = 8
+            var pending = selected.dropFirst(concurrencyLimit)
+            for account in selected.prefix(concurrencyLimit) {
                 group.addTask { (account.id, await checker.check(account)) }
             }
-            for await (accountID, health) in group { accountHealth[accountID] = health }
+            for await (accountID, health) in group {
+                if healthChecks[accountID] == request {
+                    recordHealth(Task.isCancelled ? .unchecked : health, for: accountID)
+                }
+                while !Task.isCancelled, let account = pending.popFirst() {
+                    guard healthChecks[account.id] == request else { continue }
+                    group.addTask { (account.id, await checker.check(account)) }
+                    break
+                }
+            }
+            if Task.isCancelled {
+                for account in pending where healthChecks[account.id] == request {
+                    recordHealth(.unchecked, for: account.id)
+                }
+            }
         }
     }
 
@@ -1213,6 +1252,7 @@ final class AccountStore: ObservableObject {
         defer { isDiscoveringPlayers = false }
 
         await checkAccounts(Set(sourceAccounts.map(\.id)))
+        guard !Task.isCancelled else { return }
         let validSources = sourceAccounts.filter { accountHealth[$0.id]?.isReady == true }
         guard !validSources.isEmpty else {
             discoveredPlayers = []
@@ -1264,6 +1304,7 @@ final class AccountStore: ObservableObject {
               !jobID.isEmpty else { return [] }
         let selected = accounts.filter { accountIDs.contains($0.id) }
         await checkAccounts(Set(selected.map(\.id)))
+        guard !Task.isCancelled else { return [] }
         return await joinAssessor.assess(
             target: PlayerJoinTarget(placeID: placeID, jobID: jobID, verification: current.verification),
             accounts: selected,
@@ -1363,6 +1404,7 @@ final class AccountStore: ObservableObject {
         }
 
         await checkAccounts(accountIDs)
+        guard !Task.isCancelled else { return }
         let notReady = selected.filter { accountHealth[$0.id]?.isReady != true }
         guard notReady.isEmpty else {
             notice = Notice(
@@ -1635,7 +1677,7 @@ final class AccountStore: ObservableObject {
         let selected = accounts.filter { accountIDs.contains($0.id) }
         guard !selected.isEmpty else { return }
         await checkAccounts(accountIDs)
-        guard !isWorking,
+        guard !Task.isCancelled, !isWorking,
               !isBatchLaunching,
               !isFriendRelayLaunching,
               !isOpeningSelectedApps,
@@ -1661,59 +1703,102 @@ final class AccountStore: ObservableObject {
         )
     }
 
-    func sessionCookie(for accountID: UUID) throws -> String? {
-        try vault.read(for: accountID)
+    struct WebSessionRevision {
+        fileprivate let accountID: UUID
+        fileprivate let request: UUID?
     }
 
-    func synchronizeWebSession(accountID: UUID, cookie rawCookie: String?) async {
-        guard let account = accounts.first(where: { $0.id == accountID }) else { return }
+    func websiteSession(for accountID: UUID) throws -> (cookie: String, revision: WebSessionRevision)? {
+        guard accounts.contains(where: { $0.id == accountID }),
+              let cookie = try vault.read(for: accountID), !cookie.isEmpty else { return nil }
+        let revision = WebSessionRevision(accountID: accountID, request: sessionRequests[accountID])
+        return (cookie, revision)
+    }
+
+    private func acceptsSessionRequest(_ request: UUID, for account: ManagedAccount) -> Bool {
+        !Task.isCancelled && sessionRequests[account.id] == request
+            && accounts.contains { $0.id == account.id && $0.userID == account.userID }
+    }
+
+    func synchronizeWebSession(_ revision: WebSessionRevision, cookie rawCookie: String?) async {
+        let accountID = revision.accountID
+        guard !Task.isCancelled, sessionRequests[accountID] == revision.request,
+              let account = accounts.first(where: { $0.id == accountID }) else { return }
         guard let rawCookie, !RobloxAPIClient.normalizedCookie(from: rawCookie).isEmpty else {
-            accountHealth[accountID] = await healthChecker.check(account)
+            await checkAccount(account)
             return
         }
+        let request = UUID()
+        sessionRequests[accountID] = request
         do {
             let cookie = RobloxAPIClient.normalizedCookie(from: rawCookie)
             let user = try await api.authenticatedUser(cookie: cookie)
+            guard acceptsSessionRequest(request, for: account) else { return }
             guard user.id == account.userID else {
-                accountHealth[accountID] = .wrongAccount(actualUserID: user.id)
+                recordHealth(.wrongAccount(actualUserID: user.id), for: accountID)
                 notice = Notice(
                     title: "The website signed in to a different account",
                     message: "The saved sign-in was not changed."
                 )
                 return
             }
-            let current = try vault.read(for: accountID)
-            if RobloxAPIClient.normalizedCookie(from: current ?? "") != cookie {
-                try vault.save(cookie, for: accountID)
+            do {
+                let current = try vault.read(for: accountID)
+                if RobloxAPIClient.normalizedCookie(from: current ?? "") != cookie {
+                    try vault.save(cookie, for: accountID)
+                }
+                sessionRequests[accountID] = UUID()
+                recordHealth(.ready(lastChecked: Date()), for: accountID)
+            } catch {
+                recordHealth(.keychainUnavailable, for: accountID)
             }
-            accountHealth[accountID] = .ready(lastChecked: Date())
-        } catch RobloxAPIError.invalidSession {
-            accountHealth[accountID] = .signedOut
         } catch {
-            accountHealth[accountID] = .networkUnavailable
+            guard acceptsSessionRequest(request, for: account), !(error is CancellationError) else { return }
+            let invalid = (error as? RobloxAPIError) == .invalidSession
+            recordHealth(invalid ? .signedOut : .networkUnavailable, for: accountID)
         }
     }
 
     func replaceSession(_ rawCookie: String, for account: ManagedAccount) async -> Bool {
+        guard !Task.isCancelled, accounts.contains(where: { $0.id == account.id && $0.userID == account.userID })
+        else { return false }
+        let request = UUID()
+        sessionRequests[account.id] = request
         do {
             try requireWritableProtectedData()
             let cookie = RobloxAPIClient.normalizedCookie(from: rawCookie)
             let user = try await api.authenticatedUser(cookie: cookie)
+            guard acceptsSessionRequest(request, for: account) else { return false }
             guard user.id == account.userID else {
-                accountHealth[account.id] = .wrongAccount(actualUserID: user.id)
+                recordHealth(.wrongAccount(actualUserID: user.id), for: account.id)
                 notice = Notice(title: "Wrong Roblox account", message: "Sign in as @\(account.username). The saved sign-in was not changed.")
                 return false
             }
-            try vault.save(cookie, for: account.id)
-            if let index = accounts.firstIndex(where: { $0.id == account.id }) {
-                accounts[index].username = user.name
-                accounts[index].displayName = user.displayName
-                accounts[index].avatarURLString = await api.avatarURL(userID: user.id)?.absoluteString
-                try saveAccounts(accounts)
+            let avatar = await api.avatarURL(userID: user.id)
+            guard acceptsSessionRequest(request, for: account),
+                  let index = accounts.firstIndex(where: { $0.id == account.id }) else { return false }
+            try requireWritableProtectedData()
+            do {
+                try vault.save(cookie, for: account.id)
+            } catch {
+                recordHealth(.keychainUnavailable, for: account.id)
+                throw error
             }
-            accountHealth[account.id] = .ready(lastChecked: Date())
+            sessionRequests[account.id] = UUID()
+            recordHealth(.ready(lastChecked: Date()), for: account.id)
+            var updated = accounts
+            updated[index].username = user.name
+            updated[index].displayName = user.displayName
+            if let avatar { updated[index].avatarURLString = avatar.absoluteString }
+            do {
+                try repository.save(redactedAccounts(updated))
+                accounts = updated
+            } catch {
+                notice = Notice(title: "Signed in, but profile details could not be saved", message: error.localizedDescription)
+            }
             return true
         } catch {
+            guard acceptsSessionRequest(request, for: account), !(error is CancellationError) else { return false }
             notice = Notice(title: "Sign-in was not replaced", message: error.localizedDescription)
             return false
         }
@@ -2146,6 +2231,7 @@ final class AccountStore: ObservableObject {
             canSaveProtectedData = false
             throw error
         }
+        lastImportedAccountIDs = Set(result.accounts.map(\.id)).subtracting(accounts.map(\.id))
         accounts = result.accounts
         groups = result.groups
         experiences = result.experiences
@@ -2176,12 +2262,20 @@ final class AccountStore: ObservableObject {
         guard !cookie.isEmpty else { throw RobloxAPIError.invalidSession }
         isWorking = true
         defer { isWorking = false }
+        let original = accounts
+        let requests = sessionRequests
         let user = try await api.authenticatedUser(cookie: cookie)
         let avatarURL = await api.avatarURL(userID: user.id)
         try Task.checkCancellation()
+        try requireWritableProtectedData()
+        let existing = accounts.first { $0.userID == user.id }
+        guard original.first(where: { $0.userID == user.id })?.id == existing?.id,
+              existing.map({ requests[$0.id] == sessionRequests[$0.id] }) ?? true else {
+            throw CancellationError()
+        }
 
         var updated = accounts
-        var account = accounts.first { $0.userID == user.id } ?? ManagedAccount(
+        var account = existing ?? ManagedAccount(
             userID: user.id, username: user.name, displayName: user.displayName
         )
         account.username = user.name
@@ -2195,14 +2289,18 @@ final class AccountStore: ObservableObject {
         }
         try vault.save(cookie, for: account.id)
         do {
-            try saveAccounts(updated)
+            try repository.save(redactedAccounts(updated))
+            accounts = updated
         } catch {
-            if existingIndex == nil { try? vault.delete(for: account.id) }
-            throw error
+            if existingIndex == nil {
+                try? vault.delete(for: account.id)
+                throw error
+            }
+            notice = Notice(title: "Signed in, but profile details could not be saved", message: error.localizedDescription)
         }
-        accounts = updated
+        sessionRequests[account.id] = UUID()
         selectedID = account.id
-        accountHealth[account.id] = .ready(lastChecked: Date())
+        recordHealth(.ready(lastChecked: Date()), for: account.id)
     }
 
     func update(_ account: ManagedAccount) {
@@ -2252,6 +2350,9 @@ final class AccountStore: ObservableObject {
             forgetSessionAccount(account.id)
             batchSelectedIDs.remove(account.id)
             batchStates[account.id] = nil
+            healthChecks[account.id] = nil
+            sessionRequests[account.id] = nil
+            lastImportedAccountIDs.remove(account.id)
             accountHealth[account.id] = nil
             activeLaunchTargets[account.id] = nil
             windowLayout.clear(accountID: account.id)
@@ -2385,6 +2486,7 @@ final class AccountStore: ObservableObject {
         defer { appOpeningAccountIDs.remove(account.id) }
 
         await checkAccount(account)
+        guard !Task.isCancelled else { return }
         guard accountHealth[account.id]?.isReady == true else {
             notice = Notice(title: "Could not open Roblox", message: accountHealth[account.id]?.launchIssue ?? "Check this account and try again.")
             return
@@ -2395,6 +2497,7 @@ final class AccountStore: ObservableObject {
                 throw RobloxAPIError.invalidSession
             }
             let ticket = try await api.authenticationTicket(cookie: cookie)
+            guard !Task.isCancelled else { return }
             let url = try builder.makeAppURL(ticket: ticket)
             let instance = try await launcher.launch(
                 url,
@@ -2502,6 +2605,7 @@ final class AccountStore: ObservableObject {
             launchServer = .publicInstance(jobID: current.id, playing: current.playing, maxPlayers: current.maxPlayers)
         }
         await checkAccount(account)
+        guard !Task.isCancelled else { return }
         guard accountHealth[account.id]?.isReady == true else {
             notice = Notice(title: "Could not start Roblox", message: accountHealth[account.id]?.launchIssue ?? "Check this account and try again.")
             return
@@ -2524,6 +2628,7 @@ final class AccountStore: ObservableObject {
 
             launchStatus = "Connecting to Roblox"
             let ticket = try await api.authenticationTicket(cookie: cookie)
+            guard !Task.isCancelled else { return }
             let url = try builder.makeURL(
                 ticket: ticket,
                 placeID: resolved.placeID,
@@ -2645,7 +2750,7 @@ final class AccountStore: ObservableObject {
         skipPublicServerPreflight: Bool = false,
         skipHealthPreflight: Bool = false
     ) async {
-        guard !isBusyWithRoblox else { return }
+        guard !Task.isCancelled, !isBusyWithRoblox else { return }
         let destinations = request.destinations
         let selectedAccounts = accounts.filter {
             request.accountIDs.contains($0.id) && !isRunning($0) && !isOpeningApp($0) && destinations[$0.id] != nil
@@ -2687,6 +2792,7 @@ final class AccountStore: ObservableObject {
         let accountSettings = request.accountSettings
         if !skipHealthPreflight {
             await checkAccounts(Set(selectedAccounts.map(\.id)))
+            guard !Task.isCancelled else { return }
             for account in selectedAccounts {
                 let health = accountHealth[account.id] ?? .unchecked
                 if !health.isReady { batchStates[account.id] = .accountUnavailable(health) }
@@ -2773,6 +2879,7 @@ final class AccountStore: ObservableObject {
             return
         }
 
+        guard !Task.isCancelled else { return }
         let vault = self.vault
         let api = self.api
         let builder = self.builder
@@ -2794,6 +2901,7 @@ final class AccountStore: ObservableObject {
                 let settings = accountSettings[account.id] ?? launchSettings
                 group.addTask {
                     do {
+                        try Task.checkCancellation()
                         guard let cookie = try vault.read(for: account.id), !cookie.isEmpty else {
                             throw RobloxAPIError.invalidSession
                         }
@@ -2816,6 +2924,7 @@ final class AccountStore: ObservableObject {
                             url = try builder.makeAppURL(ticket: ticket)
                             launchedPlaceID = nil
                         }
+                        try Task.checkCancellation()
                         let instance = try await launcher.launch(
                             url,
                             for: account.id,

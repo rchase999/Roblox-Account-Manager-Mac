@@ -29,6 +29,12 @@ public struct JoinAssessmentService: Sendable {
                     state: .signedOut,
                     explanation: "Sign in again before launching this account."
                 )
+            case .keychainUnavailable:
+                return AccountJoinAssessment(
+                    accountID: account.id,
+                    state: .statusUnknown,
+                    explanation: "Unlock your Mac or allow Keychain access, then retry the account check."
+                )
             case .networkUnavailable, .unchecked, .checking:
                 return AccountJoinAssessment(
                     accountID: account.id,

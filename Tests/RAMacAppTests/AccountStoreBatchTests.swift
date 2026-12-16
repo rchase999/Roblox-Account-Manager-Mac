@@ -1836,7 +1836,8 @@ final class AccountStoreBatchTests: XCTestCase {
         ])
         let store = AccountStore(repository: repository, vault: vault, api: api, launcher: BatchMockLauncher(failingAccountID: nil))
 
-        await store.synchronizeWebSession(accountID: account.id, cookie: "rotated")
+        let revision = try XCTUnwrap(store.websiteSession(for: account.id)?.revision)
+        await store.synchronizeWebSession(revision, cookie: "rotated")
 
         XCTAssertEqual(try vault.read(for: account.id), "rotated")
         XCTAssertTrue(store.accountHealth[account.id]?.isReady == true)
@@ -1854,7 +1855,8 @@ final class AccountStoreBatchTests: XCTestCase {
         let api = WebSessionMockAPI(usersByCookie: ["wrong": RobloxUser(id: 99, name: "wrong", displayName: "Wrong")])
         let store = AccountStore(repository: repository, vault: vault, api: api, launcher: BatchMockLauncher(failingAccountID: nil))
 
-        await store.synchronizeWebSession(accountID: account.id, cookie: "wrong")
+        let revision = try XCTUnwrap(store.websiteSession(for: account.id)?.revision)
+        await store.synchronizeWebSession(revision, cookie: "wrong")
 
         XCTAssertEqual(try vault.read(for: account.id), "old")
         XCTAssertEqual(store.accountHealth[account.id], .wrongAccount(actualUserID: 99))
@@ -1872,7 +1874,8 @@ final class AccountStoreBatchTests: XCTestCase {
         let api = WebSessionMockAPI(usersByCookie: ["old": RobloxUser(id: 44, name: "same", displayName: "Same")])
         let store = AccountStore(repository: repository, vault: vault, api: api, launcher: BatchMockLauncher(failingAccountID: nil))
 
-        await store.synchronizeWebSession(accountID: account.id, cookie: nil)
+        let revision = try XCTUnwrap(store.websiteSession(for: account.id)?.revision)
+        await store.synchronizeWebSession(revision, cookie: nil)
 
         XCTAssertTrue(store.accountHealth[account.id]?.isReady == true)
         XCTAssertEqual(try vault.read(for: account.id), "old")

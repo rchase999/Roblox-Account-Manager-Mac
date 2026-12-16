@@ -28,7 +28,8 @@ struct AccountWebsiteWindow: View {
                     Divider()
                     AccountWebsiteRepresentable(
                         model: model,
-                        session: (try? store.sessionCookie(for: account.id)) ?? nil,
+                        store: store,
+                        accountID: account.id,
                         destination: request.destination.url
                     )
                     .overlay {
@@ -95,7 +96,7 @@ struct AccountWebsiteWindow: View {
                         message: "The manager did not open the normal Roblox app because it could use the wrong account. Return to the game page and try again."
                     )
                 }
-                .onDisappear { synchronizeAndClear(account) }
+                .onDisappear { synchronizeAndClear() }
             } else {
                 VStack(spacing: 10) {
                     Image(systemName: "person.crop.circle.badge.questionmark")
@@ -170,18 +171,20 @@ struct AccountWebsiteWindow: View {
         }
         ToolbarItem(placement: .primaryAction) {
             Button("Close") {
-                synchronizeAndClear(account)
+                synchronizeAndClear()
                 dismiss()
             }
         }
     }
 
-    private func synchronizeAndClear(_ account: ManagedAccount) {
+    private func synchronizeAndClear() {
         guard !hasLoaded else { return }
         hasLoaded = true
         Task {
-            let cookie = await model.currentSession()
-            await store.synchronizeWebSession(accountID: account.id, cookie: cookie)
+            if let revision = model.sessionRevision {
+                let cookie = await model.currentSession()
+                await store.synchronizeWebSession(revision, cookie: cookie)
+            }
             await model.clear()
         }
     }
@@ -189,16 +192,18 @@ struct AccountWebsiteWindow: View {
 
 private struct AccountWebsiteRepresentable: NSViewRepresentable {
     @ObservedObject var model: AccountWebSessionModel
-    let session: String?
+    let store: AccountStore
+    let accountID: UUID
     let destination: URL
 
     func makeNSView(context: Context) -> NSView {
-        guard let session, !session.isEmpty else {
+        guard let session = try? store.websiteSession(for: accountID) else {
             let label = NSTextField(labelWithString: "This account is signed out. Close this window and use Sign In Again.")
             label.alignment = .center
             return label
         }
-        return model.configure(session: session, destination: destination)
+        model.sessionRevision = session.revision
+        return model.configure(session: session.cookie, destination: destination)
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {}
