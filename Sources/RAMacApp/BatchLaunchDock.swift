@@ -176,7 +176,6 @@ struct BatchLaunchBar: View {
             if let batchLaunchSummary {
                 Text(batchLaunchSummary)
                     .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 12) {
                 Spacer(minLength: 0)

@@ -53,15 +53,7 @@ struct LaunchReviewView: View {
                 footer(nil)
             } else if let review = store.launchReview, review.requestID == requestID {
                 BatchReadinessView.savedLaunch(store: store, review: review)
-                    .disabled(store.isCheckingLaunchReview)
-                if let notice = review.notice {
-                    Label(notice, systemImage: "info.circle")
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .background(.bar)
-                }
+                    .disabled(store.isCheckingLaunchReview || store.isBusyWithRoblox)
                 footer(review)
             } else {
                 ProgressView("Checking launch…")
@@ -112,6 +104,10 @@ extension BatchReadinessView {
             LazyVStack(alignment: .leading, spacing: 12) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("Review Launch").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                    if let notice = review.notice {
+                        Label(notice, systemImage: "info.circle")
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     Text(review.title).font(.headline).textSelection(.enabled)
                     Text("\(ready) ready  ·  \(blocked) need attention  ·  \(running) already running")
                         .foregroundStyle(.secondary)
@@ -131,6 +127,8 @@ extension BatchReadinessView {
             }
             .padding(18)
         }
+        // A changed confirmation must reveal the notice even at the end of a long list.
+        .id(review.notice == nil ? nil : review.id)
     }
 }
 
@@ -160,6 +158,7 @@ private struct ReviewedAccountRow: View {
                     if health.needsSignIn, let account = store.accounts.first(where: { $0.id == row.id }) {
                         Button("Sign In Again") { signInAccount = account }
                             .accessibilityLabel("Sign in again as \(username)")
+                            .help("After signing in, review the launch again.")
                     } else if !health.isReady {
                         Button("Retry Check") { recheck() }
                             .accessibilityLabel("Retry check for \(username)")
@@ -170,9 +169,7 @@ private struct ReviewedAccountRow: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         .accessibilityElement(children: .contain)
-        .sheet(item: $signInAccount, onDismiss: {
-            if store.accountHealth[row.id]?.isReady == true { recheck() }
-        }) { account in
+        .sheet(item: $signInAccount) { account in
             AccountReauthenticationView(store: store, account: account)
         }
     }

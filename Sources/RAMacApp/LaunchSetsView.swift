@@ -192,7 +192,7 @@ struct LaunchSetsView: View {
     }
 }
 
-private struct LaunchSetEditor: View {
+struct LaunchSetEditor: View {
     @ObservedObject var store: AccountStore
     @Binding var draft: LaunchSet
     let onRun: (LaunchSet) -> Void
@@ -265,7 +265,7 @@ private struct LaunchSetEditor: View {
                     if !store.privateServers.isEmpty {
                         Menu("Choose Saved Private Server") {
                             ForEach(store.privateServers) { server in
-                                Button(server.name) {
+                                Button(LaunchReview.safeServerName(server) ?? "Saved server") {
                                     privateLink = server.link
                                     gamePlaceID.wrappedValue = String(server.placeID)
                                 }

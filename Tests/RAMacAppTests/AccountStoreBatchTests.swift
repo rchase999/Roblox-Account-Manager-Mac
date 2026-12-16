@@ -1809,9 +1809,15 @@ final class AccountStoreBatchTests: XCTestCase {
         let reloaded = AccountStore(repository: fixture.repository, vault: fixture.vault, api: fixture.api, launcher: launcher)
         XCTAssertEqual(reloaded.lastSession.count, 2)
         await reloaded.resumeLastSession(accountIDs: [second.id], useAnotherPublicServer: false)
+        let restored = try XCTUnwrap(reloaded.launchReview)
+        XCTAssertEqual(restored.readyIDs, [second.id])
+        XCTAssertEqual(restored.rows.first?.settings, quieter)
+        XCTAssertTrue(restored.rows.first?.serverLabel.localizedCaseInsensitiveContains("private") == true)
+        await reloaded.confirmLaunchReview(id: restored.id)
         let resumed = await launcher.launchesByAccount()
         XCTAssertEqual(Set(resumed.keys), [second.id])
         XCTAssertTrue(resumed[second.id]?.url.absoluteString.contains("placeId%3D222") == true)
+        XCTAssertTrue(resumed[second.id]?.url.absoluteString.contains("RequestPrivateGame") == true)
         XCTAssertEqual(resumed[second.id]?.settings, quieter)
         XCTAssertEqual(reloaded.lastSession.count, 2)
     }
@@ -1829,12 +1835,22 @@ final class AccountStoreBatchTests: XCTestCase {
         ])
         fixture.store.load()
 
-        await fixture.store.resumeLastSession(accountIDs: [first, second], useAnotherPublicServer: false)
+        await fixture.store.resumeLastSession(accountIDs: [first, second])
         let beforeFallback = await fixture.launcher.orderedAttemptedAccountIDs()
         XCTAssertTrue(beforeFallback.isEmpty)
-        XCTAssertEqual(fixture.store.batchReadyIDs, [first])
+        let strict = try XCTUnwrap(fixture.store.launchReview)
+        XCTAssertEqual(strict.readyIDs, [first])
+        fixture.store.cancelLaunchReview(id: strict.id)
 
         await fixture.store.resumeLastSession(accountIDs: [first, second], useAnotherPublicServer: true)
+        let fallback = try XCTUnwrap(fixture.store.launchReview)
+        XCTAssertEqual(fallback.readyIDs, [first, second])
+        XCTAssertNotEqual(strict.rows.first { $0.id == second }?.serverLabel,
+                          fallback.rows.first { $0.id == second }?.serverLabel)
+        await fixture.store.confirmLaunchReview(id: strict.id)
+        let staleAttempts = await fixture.launcher.orderedAttemptedAccountIDs()
+        XCTAssertTrue(staleAttempts.isEmpty)
+        await fixture.store.confirmLaunchReview(id: fallback.id)
         let launched = await fixture.launcher.launchesByAccount()
         XCTAssertTrue(launched[first]?.url.absoluteString.contains(existingJob) == true)
         XCTAssertTrue(launched[second]?.url.absoluteString.contains("placeId%3D222") == true)
@@ -1851,6 +1867,13 @@ final class AccountStoreBatchTests: XCTestCase {
         await fixture.launcher.simulateExit(accountID: second.id)
 
         await fixture.store.resumeLastSession(accountIDs: [first.id, second.id], useAnotherPublicServer: false)
+        let review = try XCTUnwrap(fixture.store.launchReview)
+        XCTAssertEqual(review.readyIDs, [second.id])
+        XCTAssertEqual(review.rows.first { $0.id == first.id }?.status, .running)
+        XCTAssertTrue(review.rows.allSatisfy { $0.placeID == nil && !$0.canChooseServer })
+        let initial = await fixture.launcher.orderedAttemptedAccountIDs()
+        XCTAssertEqual(initial, [first.id, second.id])
+        await fixture.store.confirmLaunchReview(id: review.id)
 
         let attempts = await fixture.launcher.orderedAttemptedAccountIDs()
         XCTAssertEqual(attempts, [first.id, second.id, second.id])
@@ -2657,15 +2680,24 @@ final class MemoryVault: SecretVault, ProfileNoteVault, @unchecked Sendable {
 }
 
 actor BatchMockAPI: RobloxAPIProviding {
+    enum PublicListing {
+        case spaces(Int), offline, paused, incomplete
+    }
+    private var listing = PublicListing.spaces(6)
+    private var deniedCookie: String?
+    func setPublicListing(_ value: PublicListing) { listing = value }
+    func denyPrivateAccess(userID: Int64) { deniedCookie = "cookie-\(userID)" }
     private var sharePlaceID: Int64 = 444
+    private var shareLinkCode = "review-private-code"
     private var shareResolutions = 0
     func setSharePlaceID(_ placeID: Int64) { sharePlaceID = placeID }
+    func setShareLinkCode(_ value: String) { shareLinkCode = value }
     func shareResolutionCount() -> Int { shareResolutions }
     func privateShareLinkResolution(
         shareCode: String, cookie rawCookie: String
     ) async throws -> RobloxPrivateShareLinkResolution {
         shareResolutions += 1
-        return RobloxPrivateShareLinkResolution(placeID: sharePlaceID, linkCode: "review-private-code")
+        return RobloxPrivateShareLinkResolution(placeID: sharePlaceID, linkCode: shareLinkCode)
     }
 
     private var activeTicketRequests = 0
@@ -2690,16 +2722,25 @@ actor BatchMockAPI: RobloxAPIProviding {
     }
 
     func privateServerAccessCode(placeID: Int64, linkCode: String, cookie rawCookie: String) async throws -> String {
-        "access-\(rawCookie)"
+        if rawCookie == deniedCookie { throw RobloxAPIError.privateServerUnavailable }
+        return "access-\(rawCookie)"
     }
 
     func publicServers(placeID: Int64, cursor: String?) async throws -> RobloxPublicServerPage {
         publicServerRequests += 1
+        let spaces: Int
+        switch listing {
+        case .offline: throw URLError(.notConnectedToInternet)
+        case .paused: throw RobloxAPIError.requestBudgetPaused(30)
+        case .incomplete:
+            return RobloxPublicServerPage(nextPageCursor: "next-\(publicServerRequests)", data: [])
+        case .spaces(let count): spaces = count
+        }
         return RobloxPublicServerPage(data: [
             RobloxPublicServer(
                 id: "11111111-2222-3333-4444-555555555555",
                 maxPlayers: 8,
-                playing: 2,
+                playing: 8 - spaces,
                 ping: 80
             )
         ])
@@ -2731,6 +2772,8 @@ actor BatchMockAPI: RobloxAPIProviding {
 }
 
 actor BatchMockLauncher: ParallelRobloxLaunching {
+    private var nextLaunchErrors: [UUID: RobloxLaunchError] = [:]
+    func failNextLaunch(for id: UUID, with error: RobloxLaunchError) { nextLaunchErrors[id] = error }
     private let failingAccountID: UUID?
     private let launchDelayNanoseconds: UInt64
     private let launchDelaysByAccountID: [UUID: UInt64]
@@ -2789,6 +2832,7 @@ actor BatchMockLauncher: ParallelRobloxLaunching {
         launchSettings.append(settings)
         urls.append(url)
         launchRequests[accountID] = (url, settings)
+        if let error = nextLaunchErrors.removeValue(forKey: accountID) { throw error }
         if needsUpdate { throw RobloxLaunchError.robloxUpdateRequired }
         if accountID == failingAccountID { throw RobloxLaunchError.openFailed }
         if blockedAccountIDs.contains(accountID), releasedBlockedAccountIDs.remove(accountID) == nil {

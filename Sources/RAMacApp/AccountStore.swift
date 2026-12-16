@@ -34,6 +34,7 @@ final class AccountStore: ObservableObject {
     enum BatchLaunchState: Equatable {
         case starting
         case started
+        case skipped(String)
         case accountUnavailable(AccountHealth)
         case failed(String)
 
@@ -41,6 +42,7 @@ final class AccountStore: ObservableObject {
             switch self {
             case .starting: return "Starting"
             case .started: return "Opened"
+            case .skipped(let reason): return reason
             case .accountUnavailable(let health): return health.launchIssue
             case .failed: return "Failed"
             }
@@ -89,10 +91,12 @@ final class AccountStore: ObservableObject {
         let windowArrangement: WindowArrangementPolicy
         let settings: RobloxLaunchSettings
         let game: (place: String, server: RobloxServerSelection, rememberSelection: Bool)?
-        let destinations: [UUID: BatchDestination]
+        var destinations: [UUID: BatchDestination]
         var accountGames: [UUID: LaunchSetGame] = [:]
         var accountSettings: [UUID: RobloxLaunchSettings] = [:]
         var preserveSession = false
+        var reviewTitle: String?
+        var priorResults: [UUID: BatchLaunchState] = [:]
     }
 
     enum FriendRelayState: Equatable {
@@ -429,6 +433,7 @@ final class AccountStore: ObservableObject {
     }
 
     func load() {
+        invalidateLaunchRetries()
         canSaveProtectedData = false
         healthChecks.removeAll()
         sessionRequests.removeAll()
@@ -766,6 +771,7 @@ final class AccountStore: ObservableObject {
         let groupName = groupNames.first(where: {
             $0.caseInsensitiveCompare(cleanName) == .orderedSame
         }) ?? cleanName
+        invalidateLaunchRetries()
         if !groups.contains(where: { $0.caseInsensitiveCompare(groupName) == .orderedSame }) {
             groups = ManagedAccount.normalizedGroups(groups + [groupName])
         }
@@ -800,6 +806,7 @@ final class AccountStore: ObservableObject {
             notice = Notice(title: "Group was not deleted", message: SavedDataRecoveryRequired().localizedDescription)
             return
         }
+        invalidateLaunchRetries()
         let originalGroups = groups
         let originalAccounts = accounts
         let originalLaunchSets = launchSets
@@ -1058,8 +1065,14 @@ final class AccountStore: ObservableObject {
         }
     }
 
-    func retryAfterRobloxUpdate() async {
+    func retryAfterRobloxUpdate(requestID: UUID = UUID()) async {
         guard robloxUpdateRecovery == .ready, !isBusyWithRoblox else { return }
+        if var batch = lastBatchRetry, batch.reviewTitle != nil {
+            batch.accountIDs.formIntersection(updateRetries.keys.flatMap { $0 })
+            cancelRobloxUpdateRecovery()
+            await reviewFailedBatch(batch, requestID: requestID)
+            return
+        }
         let retries = Array(updateRetries.values)
         cancelRobloxUpdateRecovery()
         await runRetry {
@@ -1101,11 +1114,27 @@ final class AccountStore: ObservableObject {
             && eligible.allSatisfy { accountHealth[$0.id]?.needsSignIn != true }
     }
 
-    func retryLastBatch() async {
+    func retryLastBatch(requestID: UUID = UUID()) async {
         guard canRetryLastBatch, let lastBatchRetry else { return }
+        if lastBatchRetry.reviewTitle != nil {
+            await reviewFailedBatch(lastBatchRetry, requestID: requestID)
+            return
+        }
         await runRetry { [weak self] in
             _ = await self?.retryBatch(lastBatchRetry)
         }
+    }
+
+    private func reviewFailedBatch(_ failed: BatchRetry, requestID: UUID) async {
+        guard launchReviewRequestID == nil, !Task.isCancelled else { return }
+        var request = failed
+        request.id = requestID
+        if !request.preserveSession { request.accountIDs.formIntersection(batchSelectedIDs) }
+        request.accountIDs.subtract(runningAccountIDs)
+        guard !request.accountIDs.isEmpty else { return }
+        request.destinations = request.destinations.filter { request.accountIDs.contains($0.key) }
+        request.priorResults = lastBatchResults
+        await beginBatchReview(request)
     }
 
     var batchReviewID: UUID? {
@@ -1151,7 +1180,7 @@ final class AccountStore: ObservableObject {
 
     @discardableResult
     private func retryBatch(_ request: BatchRetry, refreshRunning: Bool = true) async -> Bool {
-        guard !isBusyWithRoblox else { return false }
+        guard request.reviewTitle == nil, !isBusyWithRoblox else { return false }
         if refreshRunning { await refreshRunningInstances() }
         guard !Task.isCancelled, !isBusyWithRoblox else { return false }
         let eligible = accounts.filter { request.accountIDs.contains($0.id) && !isRunning($0) }
@@ -1177,6 +1206,7 @@ final class AccountStore: ObservableObject {
             if let state = batchStates[outcome.accountID] { return (outcome.accountID, state) }
             return wasBlockedBeforeLaunch ? nil : (outcome.accountID, .started)
         })
+        lastBatchResults.merge(request.priorResults) { current, _ in current }
         let failedIDs = Set(outcomes.filter { $0.errorMessage != nil || wasBlockedBeforeLaunch }.map(\.accountID))
         var retry = request
         retry.accountIDs = failedIDs
@@ -1248,11 +1278,11 @@ final class AccountStore: ObservableObject {
         }
     }
 
-    func resumeLastSession(accountIDs: Set<UUID>, useAnotherPublicServer: Bool) async {
-        guard !isBusyWithRoblox else { return }
-        await refreshRunningInstances()
-        guard !isBusyWithRoblox else { return }
-        let records = lastSession.filter { accountIDs.contains($0.accountID) && !runningAccountIDs.contains($0.accountID) }
+    func resumeLastSession(
+        accountIDs: Set<UUID>, useAnotherPublicServer: Bool = false, requestID: UUID = UUID()
+    ) async {
+        guard !isBusyWithRoblox, !Task.isCancelled else { return }
+        let records = lastSession.filter { accountIDs.contains($0.accountID) }
         var destinations: [UUID: BatchDestination] = [:]
         var settings: [UUID: RobloxLaunchSettings] = [:]
         for record in records {
@@ -1267,12 +1297,11 @@ final class AccountStore: ObservableObject {
             settings[record.accountID] = record.settings
         }
         guard !destinations.isEmpty else { return }
-        batchSelectedIDs = Set(destinations.keys)
-        batchAccountGames.removeAll()
-        batchAccountSettings = settings
-        await executeBatch(BatchRetry(
-            accountIDs: batchSelectedIDs, windowArrangement: .savedPlacements, settings: launchSettings,
-            game: nil, destinations: destinations, accountSettings: settings, preserveSession: true
+        invalidateLaunchRetries()
+        await beginBatchReview(BatchRetry(
+            id: requestID, accountIDs: Set(destinations.keys), windowArrangement: .savedPlacements,
+            settings: launchSettings, game: nil, destinations: destinations, accountSettings: settings,
+            preserveSession: true, reviewTitle: "Last Session"
         ))
     }
 
@@ -1867,6 +1896,7 @@ final class AccountStore: ObservableObject {
                 let current = try vault.read(for: accountID)
                 if RobloxAPIClient.normalizedCookie(from: current ?? "") != cookie {
                     try vault.save(cookie, for: accountID)
+                    invalidateLaunchRetries()
                 }
                 sessionRequests[accountID] = UUID()
                 recordHealth(.ready(lastChecked: Date()), for: accountID)
@@ -1905,6 +1935,7 @@ final class AccountStore: ObservableObject {
                 recordHealth(.keychainUnavailable, for: account.id)
                 throw error
             }
+            invalidateLaunchRetries()
             sessionRequests[account.id] = UUID()
             recordHealth(.ready(lastChecked: Date()), for: account.id)
             var updated = accounts
@@ -1943,6 +1974,7 @@ final class AccountStore: ObservableObject {
     private func persistLaunchSets(_ records: [LaunchSet], failureTitle: String) -> Bool {
         do {
             try saveLaunchSets(records)
+            invalidateLaunchRetries()
             launchSets = records
             return true
         } catch {
@@ -2060,6 +2092,7 @@ final class AccountStore: ObservableObject {
         privateServers = sortedPrivateServers(privateServers)
         do {
             try savePrivateServers(privateServers)
+            invalidateLaunchRetries()
             return saved
         } catch {
             privateServers = previous
@@ -2083,8 +2116,10 @@ final class AccountStore: ObservableObject {
     func removePrivateServer(_ server: SavedPrivateServer) {
         let previous = privateServers
         privateServers.removeAll { $0.id == server.id }
-        do { try savePrivateServers(privateServers) }
-        catch {
+        do {
+            try savePrivateServers(privateServers)
+            invalidateLaunchRetries()
+        } catch {
             privateServers = previous
             notice = Notice(title: "Private server was not removed", message: error.localizedDescription)
         }
@@ -2093,8 +2128,14 @@ final class AccountStore: ObservableObject {
     // MARK: Saved launch review
 
     private struct ReviewRequest {
+        enum Origin {
+            case set(LaunchSet)
+            case batch(BatchRetry)
+        }
+
         let id: UUID
-        let set: LaunchSet
+        let generation = UUID()
+        let origin: Origin
         var publicSelection: RobloxServerSelection?
         var repairs: [UUID: LaunchSetGame] = [:]
     }
@@ -2134,6 +2175,12 @@ final class AccountStore: ObservableObject {
         runningLaunchSetID = launchSet.id
         defer { runningLaunchSetID = nil }
 
+        if launchSet.serverStrategy == .browseBeforeLaunch || launchSet.serverStrategy == .joinPlayer {
+            let selection = launchSelectionID
+            let running = await launcher.runningAccountIDs(from: accounts.map(\.id))
+            guard selection == launchSelectionID, !Task.isCancelled, !isBusyWithRoblox else { return nil }
+            runningAccountIDs = running
+        }
         let requested = requestedIDs(for: launchSet)
         let eligible = Set(accounts.filter { requested.contains($0.id) && !isRunning($0) }.map(\.id))
         let shared = eligible.filter { (launchSet.accountGames[$0]?.placeID ?? 0) <= 0 }
@@ -2155,7 +2202,7 @@ final class AccountStore: ObservableObject {
             return .choosePlayer
         }
 
-        let source = ReviewRequest(id: requestID, set: launchSet)
+        let source = ReviewRequest(id: requestID, origin: .set(launchSet))
         reviewRequest = source
         launchReviewRequestID = requestID
         if launchSet.serverStrategy == .browseBeforeLaunch, !launchSet.needsSharedServerChoice,
@@ -2201,8 +2248,28 @@ final class AccountStore: ObservableObject {
         await evaluateReview(source, approving: review)
     }
 
+    private func beginBatchReview(_ request: BatchRetry) async {
+        let source = ReviewRequest(id: request.id, origin: .batch(request))
+        reviewRequest = source
+        launchReviewRequestID = source.id
+        await evaluateReview(source)
+    }
+
     private func reviewBatch(_ source: ReviewRequest) -> BatchRetry {
-        let set = source.set
+        let set: LaunchSet
+        switch source.origin {
+        case .batch(var request):
+            // Keep captured destinations for a retry or resume. Only the specific
+            // rows edited by the user may choose a different destination.
+            let replacements = batchDestinations(
+                ids: Set(source.repairs.keys), games: source.repairs, placeID: nil, server: .automatic
+            )
+            request.destinations.merge(replacements) { _, choice in choice }
+            request.accountGames.merge(source.repairs) { _, choice in choice }
+            return request
+        case .set(let launchSet):
+            set = launchSet
+        }
         let server: RobloxServerSelection
         if set.needsSharedServerChoice {
             server = .privateLink("")
@@ -2222,7 +2289,7 @@ final class AccountStore: ObservableObject {
             windowArrangement: set.windowArrangement, settings: set.launchSettings ?? launchSettings,
             game: (placeID.map(String.init) ?? "", server, true),
             destinations: batchDestinations(ids: ids, games: games, placeID: placeID, server: server),
-            accountGames: games, accountSettings: set.accountSettings
+            accountGames: games, accountSettings: set.accountSettings, reviewTitle: set.name
         )
     }
 
@@ -2240,21 +2307,30 @@ final class AccountStore: ObservableObject {
         guard !isCheckingLaunchReview, !isBusyWithRoblox, !Task.isCancelled else { return }
         isCheckingLaunchReview = true
         defer {
-            if launchReviewRequestID == source.id {
+            if reviewRequest?.generation == source.generation {
                 isCheckingLaunchReview = false
                 if Task.isCancelled || launchReview == nil { clearLaunchReview() }
             }
         }
         let running = await launcher.runningAccountIDs(from: accounts.map(\.id))
-        guard launchReviewRequestID == source.id, !Task.isCancelled else { return }
+        guard reviewRequest?.generation == source.generation, !Task.isCancelled else { return }
         runningAccountIDs = running
         await checkPlayer(openUpdater: false)
-        guard launchReviewRequestID == source.id, !Task.isCancelled else { return }
+        guard reviewRequest?.generation == source.generation, !Task.isCancelled else { return }
 
         var request = reviewBatch(source)
         let selected = accounts.filter { request.accountIDs.contains($0.id) && !isRunning($0) }
-        let checks = await checkBatch(request, selectedAccounts: selected)
-        guard launchReviewRequestID == source.id, !Task.isCancelled, !isBusyWithRoblox else { return }
+        var checks = await checkBatch(request, selectedAccounts: selected, reviewGeneration: source.generation)
+        guard reviewRequest?.generation == source.generation, !Task.isCancelled, !isBusyWithRoblox else { return }
+        // Client discovery and sign-in status can change while remote checks
+        // are pending. Reconcile them before publishing or consuming a review.
+        let latestRunning = await launcher.runningAccountIDs(from: accounts.map(\.id))
+        guard reviewRequest?.generation == source.generation, !Task.isCancelled, !isBusyWithRoblox else { return }
+        runningAccountIDs = latestRunning
+        for account in selected {
+            let health = accountHealth[account.id] ?? .unchecked
+            if !health.isReady { checks.failures[account.id] = .accountUnavailable(health) }
+        }
         let placements = request.windowArrangement.effectiveAssignments(
             savedAssignments: windowLayout.savedAssignments(for: request.accountIDs), accountIDs: request.accountIDs
         )
@@ -2275,9 +2351,20 @@ final class AccountStore: ObservableObject {
         if let approving, approving.rows == review.rows, review.playerIssue == nil,
            reviewIdentity == identity, launchReview?.id == approving.id {
             request.accountIDs = approving.readyIDs
+            for row in review.rows {
+                switch row.status {
+                case .running: request.priorResults[row.id] = .skipped("Already running")
+                case .blocked(let reason): request.priorResults[row.id] = .skipped("Skipped · " + reason)
+                case .ready: break
+                }
+            }
+            // Retry the reviewed destinations. A one-time fallback never
+            // grants permission to substitute another room on a later retry.
+            request.destinations = checks.destinations.filter { request.accountIDs.contains($0.key) }
+            for id in request.accountIDs { request.destinations[id]?.allowPublicFallback = false }
             clearLaunchReview()
             batchSelectedIDs = request.accountIDs
-            await executeBatch(request, verified: checks)
+            await executeBatch(request, verified: checks, reviewedPlacements: placements)
             return
         }
         if approving != nil {
@@ -2296,15 +2383,36 @@ final class AccountStore: ObservableObject {
         let missing = request.accountIDs.subtracting(byID.keys).sorted { $0.uuidString < $1.uuidString }
         let assignments = Dictionary(placements.map { ($0.accountID, $0) }, uniquingKeysWith: { first, _ in first })
         let games = Dictionary(experiences.map { ($0.placeID, $0.experienceName) }, uniquingKeysWith: { first, _ in first })
+        var sharedName: String?
+        var pendingPicker: String?
+        if case .set(let set) = source.origin {
+            sharedName = set.experienceName
+            if !set.needsSharedServerChoice {
+                switch set.serverStrategy {
+                case .browseBeforeLaunch where source.publicSelection == nil: pendingPicker = "Choose a public server"
+                case .joinPlayer: pendingPicker = "Choose a player"
+                default: break
+                }
+            }
+        }
         let rows = (Array(ordered) + missing).compactMap { id -> LaunchReview.Row? in
             guard let destination = checks.destinations[id] else { return nil }
             let account = byID[id]
+            let game = request.accountGames[id]
+            let picker = (game?.placeID ?? 0) > 0 ? nil : pendingPicker
             let placeID = checks.privateTargets[id]?.placeID ?? destination.placeID
             let label: String
             switch destination.server {
-            case .automatic: label = placeID == nil ? "Open app only" : "Roblox chooses a public server"
+            case .automatic:
+                if destination.allowPublicFallback {
+                    label = "Roblox chooses a public server · previous server full or unavailable"
+                } else {
+                    label = placeID == nil ? "Open app only" : "Roblox chooses a public server"
+                }
             case .privateLink(let link):
-                if link.isEmpty {
+                if let picker {
+                    label = picker
+                } else if link.isEmpty {
                     label = "Private server missing"
                 } else if let saved = privateServers.first(where: { $0.link == link }),
                           let name = LaunchReview.safeServerName(saved) {
@@ -2321,29 +2429,33 @@ final class AccountStore: ObservableObject {
             if account == nil { status = .blocked("Account missing from this library.") }
             else if runningAccountIDs.contains(id) { status = .running }
             else if !checkedIDs.contains(id) { status = .blocked("Recheck this account.") }
-            else if placeID == nil && !request.preserveSession { status = .blocked("Choose a game in Launch Sets.") }
+            else if placeID == nil && (!request.preserveSession || destination.server != .automatic) {
+                status = .blocked("Choose a game before launching.")
+            }
+            else if let picker { status = .blocked("Reopen the set to use “\(picker)”.") }
             else if checks.privateDenied.contains(id) { status = .blocked("Check private server access or choose another server.") }
             else if let message = checks.failures[id]?.errorMessage { status = .blocked(message) }
             else if reviewPlayerIssue != nil { status = .blocked("Roblox Player needs attention.") }
             else { status = .ready }
 
             let placement = assignments[id].map {
-                "\(LaunchReview.safeName($0.displayName) ?? "Display") · \($0.region.title)"
+                let region = $0.relativeFrame == nil ? $0.region.title : "Custom frame"
+                return "\(LaunchReview.safeName($0.displayName) ?? "Display") · \(region)"
             } ?? "No placement"
-            let game = request.accountGames[id]
             let name = placeID.flatMap { games[$0] ?? nil }
-                ?? (game?.placeID == placeID ? game?.name : nil)
-                ?? (source.set.placeID == placeID ? source.set.experienceName : nil)
+                ?? (game?.placeID == placeID ? game?.displayGameName : nil)
+                ?? (request.game?.place == placeID.map(String.init) ? sharedName : nil)
             return LaunchReview.Row(
                 id: id, username: account.map { LaunchReview.safeName($0.username) ?? "Account" } ?? "",
                 gameName: name.flatMap(LaunchReview.safeName), placeID: placeID,
                 serverLabel: label, settings: request.accountSettings[id] ?? request.settings,
                 placementLabel: placement, status: status,
-                canChooseServer: account != nil && !runningAccountIDs.contains(id) && placeID != nil
+                canChooseServer: account != nil && !runningAccountIDs.contains(id)
+                    && placeID != nil && picker == nil && !checks.unverifiedPublic.contains(id)
             )
         }
         return LaunchReview(
-            requestID: source.id, title: LaunchReview.safeName(source.set.name) ?? "Launch Set",
+            requestID: source.id, title: request.reviewTitle.flatMap(LaunchReview.safeName) ?? "Launch Set",
             rows: rows, playerIssue: reviewPlayerIssue
         )
     }
@@ -2551,6 +2663,7 @@ final class AccountStore: ObservableObject {
             canSaveProtectedData = false
             throw error
         }
+        invalidateLaunchRetries()
         lastImportedAccountIDs = Set(result.accounts.map(\.id)).subtracting(accounts.map(\.id))
         accounts = result.accounts
         groups = result.groups
@@ -2619,6 +2732,7 @@ final class AccountStore: ObservableObject {
             notice = Notice(title: "Signed in, but profile details could not be saved", message: error.localizedDescription)
         }
         sessionRequests[account.id] = UUID()
+        invalidateLaunchRetries()
         selectedID = account.id
         recordHealth(.ready(lastChecked: Date()), for: account.id)
     }
@@ -2642,6 +2756,7 @@ final class AccountStore: ObservableObject {
             try saveSecureProfileNote(updated.notes, for: updated.id)
             try saveAccounts(updatedAccounts)
             try repository.saveGroups(updatedGroups)
+            invalidateLaunchRetries()
             accounts = updatedAccounts
             groups = updatedGroups
             launchStatus = "Saved"
@@ -3087,19 +3202,24 @@ final class AccountStore: ObservableObject {
         var privateTargets: [UUID: ResolvedServerTarget] = [:]
         var failures: [UUID: BatchLaunchState] = [:]
         var privateDenied = Set<UUID>()
+        var unverifiedPublic = Set<UUID>()
         var blockedNotice: Notice?
     }
 
     private func checkBatch(
         _ request: BatchRetry, selectedAccounts: [ManagedAccount],
         skipPublicServerPreflight: Bool = false,
-        skipHealthPreflight: Bool = false
+        skipHealthPreflight: Bool = false,
+        reviewGeneration: UUID? = nil
     ) async -> BatchChecks {
+        func isCurrent() -> Bool {
+            !Task.isCancelled && (reviewGeneration == nil || reviewRequest?.generation == reviewGeneration)
+        }
         let destinations = request.destinations
         var result = BatchChecks(destinations: destinations)
         if !skipHealthPreflight {
             await checkAccounts(Set(selectedAccounts.map(\.id)))
-            guard !Task.isCancelled else { return result }
+            guard isCurrent() else { return result }
             for account in selectedAccounts {
                 let health = accountHealth[account.id] ?? .unchecked
                 if !health.isReady { result.failures[account.id] = .accountUnavailable(health) }
@@ -3114,6 +3234,7 @@ final class AccountStore: ObservableObject {
             }
         }
         for (destination, group) in groups {
+            guard isCurrent() else { return result }
             guard let placeID = destination.placeID else { continue }
             switch destination.server {
             case .publicInstance(let jobID, _, _) where !skipPublicServerPreflight || destination.allowPublicFallback:
@@ -3123,26 +3244,40 @@ final class AccountStore: ObservableObject {
                 if case .verifiedPublic(let current) = verification, current.openSpaces >= group.count {
                     continue
                 }
-                if destination.allowPublicFallback {
-                    for account in group { result.destinations[account.id]?.server = .automatic }
-                    continue
-                }
-                if case .verifiedPublic(let current) = verification {
+                switch verification {
+                case .verifiedPublic(let current):
                     let capacity = max(0, current.openSpaces)
                     for account in group.dropFirst(capacity) {
-                        result.failures[account.id] = .failed("There is no room for this account in the selected server.")
+                        if destination.allowPublicFallback {
+                            result.destinations[account.id]?.server = .automatic
+                        } else {
+                            result.failures[account.id] = .failed("There is no room for this account in the selected server.")
+                        }
                     }
                     result.blockedNotice = Notice(
                         title: "The server no longer has enough space",
                         message: "It has \(capacity) open spaces for \(group.count) accounts. Review the ready accounts before launching."
                     )
-                } else {
+                case .restrictedOrUnavailable:
                     for account in group {
-                        result.failures[account.id] = .failed("Choose another public server.")
+                        if destination.allowPublicFallback {
+                            result.destinations[account.id]?.server = .automatic
+                        } else {
+                            result.failures[account.id] = .failed("Choose another public server.")
+                        }
                     }
                     result.blockedNotice = Notice(
                         title: "The selected server is no longer public",
                         message: "Choose another server or let Roblox choose."
+                    )
+                case .unconfirmed, .verificationFailed, .paused, .noServerSupplied, .friendTarget:
+                    for account in group {
+                        result.unverifiedPublic.insert(account.id)
+                        result.failures[account.id] = .failed("Could not verify the public server. Recheck before launching.")
+                    }
+                    result.blockedNotice = Notice(
+                        title: "The server could not be verified",
+                        message: "Check your connection and try again."
                     )
                 }
             case .privateLink(let link):
@@ -3172,6 +3307,7 @@ final class AccountStore: ObservableObject {
     private func executeBatch(
         _ request: BatchRetry,
         verified: BatchChecks? = nil,
+        reviewedPlacements: [WindowLayoutAssignment]? = nil,
         isRetry: Bool = false,
         skipPublicServerPreflight: Bool = false,
         skipHealthPreflight: Bool = false
@@ -3212,14 +3348,27 @@ final class AccountStore: ObservableObject {
         batchStates.removeAll()
         batchReadyIDs.removeAll()
         batchPausedForReview = false
+        let windowArrangement: WindowArrangementPolicy
+        if let reviewedPlacements, request.windowArrangement.usesSavedPlacements {
+            windowArrangement = .custom(reviewedPlacements.filter { selectedIDs.contains($0.accountID) })
+        } else {
+            windowArrangement = request.windowArrangement
+        }
         if let game = request.game {
             applyBatchState {
                 batchPlaceID = game.place
                 batchServerSelection = game.server
+                if verified != nil {
+                    // The batch panel stays open on partial failure. Its controls
+                    // must describe this launch, including temporary repairs.
+                    batchAccountGames = request.accountGames.filter { selectedIDs.contains($0.key) }
+                    batchAccountSettings = request.accountSettings.filter { selectedIDs.contains($0.key) }
+                    batchLaunchSettingsOverride = request.settings
+                    batchWindowArrangement = windowArrangement
+                }
             }
         }
         let selectionID = launchSelectionID
-        let windowArrangement = request.windowArrangement
         let launchSettings = request.settings
         let accountSettings = request.accountSettings
         let checks: BatchChecks

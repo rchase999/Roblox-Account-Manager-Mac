@@ -27,7 +27,7 @@ struct AccountLaunchOptions: View {
                         .fixedSize(horizontal: false, vertical: true)
                 } else if let serverID = games[id]?.privateServerID,
                           let server = store.privateServers.first(where: { $0.id == serverID }) {
-                    Text(server.name).foregroundStyle(.secondary)
+                    Text(LaunchReview.safeServerName(server) ?? "Saved server").foregroundStyle(.secondary)
                 } else if games[id] != nil {
                     Text("Roblox chooses a public server").foregroundStyle(.secondary)
                 }
@@ -66,7 +66,7 @@ struct AccountLaunchOptions: View {
                     }
                 }
             ),
-            knownName: games[id]?.name
+            knownName: games[id]?.displayGameName
         ) { experience in
             chooseGame(experience.placeID, name: experience.experienceName, for: id)
         }
@@ -76,7 +76,7 @@ struct AccountLaunchOptions: View {
         if !store.privateServers.isEmpty {
             Menu("Choose Private Server") {
                 ForEach(store.privateServers) { server in
-                    Button(server.name) {
+                    Button(LaunchReview.safeServerName(server) ?? "Saved server") {
                         games[id] = LaunchSetGame(placeID: server.placeID, privateServerID: server.id)
                     }
                     .disabled(RobloxServerSelection.savedValue(server.link).persistedValue.isEmpty)

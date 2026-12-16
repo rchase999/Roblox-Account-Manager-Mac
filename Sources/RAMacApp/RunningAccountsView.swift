@@ -4,6 +4,8 @@ import SwiftUI
 struct RunningAccountsView: View {
     @ObservedObject var store: AccountStore
     @State private var showsLastSession = false
+    @State private var pendingResume: SessionSelection?
+    @State private var reviewID: UUID?
     @State private var showsSaveLayout = false
     @State private var layoutName = ""
     @State private var layoutToRemove: NamedWindowLayout?
@@ -87,8 +89,15 @@ struct RunningAccountsView: View {
                         BatchReadinessView(store: store)
                     } else if store.canRetryLastBatch {
                         Button(store.lastBatchResults.values.contains(.started) ? "Retry Failed Accounts" : "Retry Batch") {
-                            Task { await store.retryLastBatch() }
+                            Task {
+                                guard store.launchReviewRequestID == nil else { return }
+                                let id = UUID()
+                                reviewID = id
+                                await store.retryLastBatch(requestID: id)
+                            }
                         }
+                        .disabled(store.launchReviewRequestID != nil)
+                        .accessibilityIdentifier("retry-last-batch")
                     }
                 }
             }
@@ -97,8 +106,12 @@ struct RunningAccountsView: View {
         .buttonStyle(.bordered)
         .frame(minWidth: 540, minHeight: 280)
         .robloxUpdateRecovery(store)
-        .sheet(isPresented: $showsLastSession) {
-            LastSessionView(store: store, records: sessionAccounts)
+        .launchReviewSheet(store: store, requestID: reviewID)
+        .sheet(isPresented: $showsLastSession, onDismiss: reviewSessionSelection) {
+            LastSessionView(store: store, records: sessionAccounts) { selection in
+                pendingResume = selection
+            }
+            .adaptiveSheet(width: 580, height: 440)
         }
         .sheet(isPresented: $showsSaveLayout) { saveLayoutSheet }
         .confirmationDialog(
@@ -135,6 +148,21 @@ struct RunningAccountsView: View {
         store.lastSession.filter { record in store.accounts.contains { $0.id == record.accountID } }
     }
 
+    // Present the review from this window only after the selection sheet closes.
+    private func reviewSessionSelection() {
+        guard let selection = pendingResume else { return }
+        pendingResume = nil
+        let id = UUID()
+        reviewID = id
+        Task {
+            await store.resumeLastSession(
+                accountIDs: selection.accountIDs,
+                useAnotherPublicServer: selection.useAnotherPublicServer,
+                requestID: id
+            )
+        }
+    }
+
     private var saveLayoutSheet: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Save Window Layout").font(.headline)
@@ -163,61 +191,97 @@ struct RunningAccountsView: View {
     }
 }
 
-private struct LastSessionView: View {
+struct SessionSelection {
+    let accountIDs: Set<UUID>
+    let useAnotherPublicServer: Bool
+}
+
+struct LastSessionView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var store: AccountStore
     let records: [SessionLaunch]
+    let onReview: (SessionSelection) -> Void
     @State private var selectedIDs = Set<UUID>()
-    @State private var useAnotherPublicServer = true
+    @State private var useAnotherPublicServer = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Resume Last Session").font(.headline)
+        let eligible = selectedIDs.intersection(records.map(\.accountID)).subtracting(store.runningAccountIDs)
+        let publicRecords = records.filter { !$0.usesPrivateServer && $0.publicJobID != nil }
+        let canUseFallback = publicRecords.contains { eligible.contains($0.accountID) }
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Resume Last Session").font(.headline).accessibilityAddTraits(.isHeader)
+                if !publicRecords.isEmpty {
+                    Toggle("Use another public server if the last one is full or gone", isOn: $useAnotherPublicServer)
+                        .toggleStyle(.checkbox)
+                        .disabled(!canUseFallback)
+                        .help("Applies only to selected accounts that used a specific public server.")
+                        .accessibilityIdentifier("resume-public-fallback")
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            Divider()
             List(records) { record in
                 if let account = store.accounts.first(where: { $0.id == record.accountID }) {
                     let isRunning = store.runningAccountIDs.contains(account.id)
-                    HStack {
-                        Toggle("@\(account.username)", isOn: Binding(
-                            get: { !isRunning && selectedIDs.contains(account.id) },
-                            set: {
-                                store.invalidateLaunchRetries()
-                                if $0 { selectedIDs.insert(account.id) } else { selectedIDs.remove(account.id) }
+                    Toggle(isOn: Binding(
+                        get: { !isRunning && selectedIDs.contains(account.id) },
+                        set: {
+                            store.invalidateLaunchRetries()
+                            if $0 { selectedIDs.insert(account.id) } else { selectedIDs.remove(account.id) }
+                        }
+                    )) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack {
+                                Text(LaunchReview.safeName(account.username).map { "@\($0)" } ?? "Account")
+                                    .fontWeight(.medium)
+                                Spacer(minLength: 8)
+                                if isRunning { Label("Leave running", systemImage: "play.circle").fixedSize() }
                             }
-                        ))
-                        .toggleStyle(.checkbox)
-                        .disabled(isRunning)
-                        Spacer(minLength: 16)
-                        Text(isRunning ? "Already running" : destinationName(record))
-                            .foregroundStyle(.secondary)
+                            Text(destinationName(record)).foregroundStyle(.secondary)
+                        }
+                        .fixedSize(horizontal: false, vertical: true)
                     }
+                    .toggleStyle(.checkbox)
+                    .disabled(isRunning)
+                    .padding(.vertical, 4)
                 }
             }
-            if records.contains(where: { $0.publicJobID != nil }) {
-                Toggle("Use another public server if the last one is unavailable", isOn: $useAnotherPublicServer)
-            }
+            .listStyle(.inset)
+            Divider()
             HStack {
-                Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Resume Selected") {
-                    let ids = selectedIDs.subtracting(store.runningAccountIDs)
-                    let fallback = useAnotherPublicServer
+                Spacer()
+                Text("\(eligible.count) selected").foregroundStyle(.secondary)
+                Button("Review Launch") {
+                    onReview(SessionSelection(
+                        accountIDs: eligible, useAnotherPublicServer: canUseFallback && useAnotherPublicServer
+                    ))
                     dismiss()
-                    Task { await store.resumeLastSession(accountIDs: ids, useAnotherPublicServer: fallback) }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(selectedIDs.isSubset(of: store.runningAccountIDs) || store.isBusyWithRoblox)
+                .disabled(eligible.isEmpty || store.isBusyWithRoblox)
+                .accessibilityIdentifier("review-last-session")
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .background(.bar)
         }
-        .padding(20)
-        .frame(width: 530, height: 330)
-        .onAppear { selectedIDs = Set(records.map(\.accountID)).subtracting(store.runningAccountIDs) }
+        .onAppear {
+            selectedIDs = Set(records.map(\.accountID)).subtracting(store.runningAccountIDs)
+            useAnotherPublicServer = false
+        }
+        .onChange(of: canUseFallback) { if !$0 { useAnotherPublicServer = false } }
         .onChange(of: useAnotherPublicServer) { _ in store.invalidateLaunchRetries() }
     }
 
     private func destinationName(_ record: SessionLaunch) -> String {
         guard let placeID = record.placeID else { return "Roblox app" }
-        let game = store.experiences.first { $0.placeID == placeID }?.experienceName ?? "Place \(placeID)"
-        return record.usesPrivateServer ? "\(game) · Private server" : game
+        let name = store.experiences.first { $0.placeID == placeID }?.experienceName.flatMap(LaunchReview.safeName)
+        let game = name.map { "\($0) (\(placeID))" } ?? "Place \(placeID)"
+        if record.usesPrivateServer { return "\(game) · Private server" }
+        return record.publicJobID == nil ? "\(game) · Public matchmaking" : "\(game) · Last public server"
     }
 }
 
@@ -251,9 +315,29 @@ struct BatchAccountIssueRow: View {
 
 extension View {
     func robloxUpdateRecovery(_ store: AccountStore) -> some View {
-        safeAreaInset(edge: .bottom, spacing: 0) {
-            RobloxUpdateRecoveryView(store: store)
-        }
+        modifier(RobloxUpdateRecoveryPresentation(store: store))
+    }
+}
+
+// Retrying clears the recovery banner before preflight completes. Keep the
+// presentation on the originating window for the lifetime of the review.
+private struct RobloxUpdateRecoveryPresentation: ViewModifier {
+    @ObservedObject var store: AccountStore
+    @State private var reviewID: UUID?
+
+    func body(content: Content) -> some View {
+        content
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                RobloxUpdateRecoveryView(store: store) {
+                    Task {
+                        guard store.launchReviewRequestID == nil else { return }
+                        let id = UUID()
+                        reviewID = id
+                        await store.retryAfterRobloxUpdate(requestID: id)
+                    }
+                }
+            }
+            .launchReviewSheet(store: store, requestID: reviewID)
     }
 }
 
@@ -352,6 +436,7 @@ private struct OpenPlayerUpdaterButton: View {
 
 private struct RobloxUpdateRecoveryView: View {
     @ObservedObject var store: AccountStore
+    let retry: () -> Void
 
     var body: some View {
         if let recovery = store.robloxUpdateRecovery {
@@ -375,8 +460,9 @@ private struct RobloxUpdateRecoveryView: View {
                         Text("Roblox is up to date.").foregroundStyle(.secondary)
                         Spacer()
                         Button("Dismiss") { store.cancelRobloxUpdateRecovery() }
-                        Button("Retry Launch") { Task { await store.retryAfterRobloxUpdate() } }
-                            .disabled(store.isBusyWithRoblox)
+                        Button("Retry Launch", action: retry)
+                            .disabled(store.isBusyWithRoblox || store.launchReviewRequestID != nil)
+                            .accessibilityIdentifier("retry-after-player-update")
                     }
                 }
             }

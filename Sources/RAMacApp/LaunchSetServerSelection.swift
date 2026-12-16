@@ -15,6 +15,13 @@ extension LaunchSet {
 }
 
 extension LaunchSetGame {
+    // Version 1.5 sometimes stored the private server label as the game
+    // name. That label can include a bare access code, even after deletion.
+    var displayGameName: String? {
+        guard privateServerID == nil, !needsServerSelection else { return nil }
+        return name.flatMap(LaunchReview.safeName)
+    }
+
     func needsServerChoice(in servers: [SavedPrivateServer]) -> Bool {
         if needsServerSelection { return true }
         guard let id = privateServerID else { return false }
@@ -34,6 +41,7 @@ extension LaunchSetGame {
     }
 
     mutating func choosePublicServer() {
+        if privateServerID != nil || needsServerSelection { name = nil }
         privateServerID = nil
         needsServerSelection = false
     }
