@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.5.0 Community local candidate (unreleased)
+
+Preview saved profiles, reconnect accounts, and check Roblox Player before launching.
+
+### What changed
+
+- Preview the current Mac user's v1.3 profiles or a backup. Compare conflicting details and keep Community edits by default.
+- Recover interrupted imports on restart. Repeating an import preserves existing accounts and Launch Sets.
+- Review new accounts that need attention. Retry after unlocking Keychain or reconnecting, or sign in again as the matching Roblox user.
+- Check Player status in the sidebar or Running Accounts. The official updater opens only on request after active Players have closed.
+- Changing accounts, games, or servers clears old launch retries. Closing a stale website window no longer overwrites a newer sign-in.
+
+### Security and privacy
+
+- Imported Launch Sets use a fixed list of accounts from the source. Existing Community sets still follow their selected groups.
+- New metadata, backups and diagnostic exports use owner-only permissions. Saved game fields retain only a recognized place ID, discarding private URL parameters.
+- Roblox API redirects must stay on the original HTTPS host. The app checks ticket response status and omits raw service errors from alerts and diagnostic reports.
+- Concurrent note saves preserve unrelated changes. Stopping an official client checks the tracked process and its start time. **Stop All** warns when it cannot confirm shutdown. Close official Players started by older versions manually after playing.
+- Release packaging requires an independently approved certificate fingerprint. The local candidate remains a manual update.
+
 ## 1.4.0 Community RC 1 - 2026-12-16
 
 Organize your Game Library and choose accounts for a launch more quickly.

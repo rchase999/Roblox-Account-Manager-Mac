@@ -15,9 +15,11 @@ The app is a native macOS application built with Swift Package Manager. The pack
 
 ## Launch and account boundaries
 
-`AccountStore` connects the interface to the core services. `RobloxLauncher` prepares and starts managed clients. The recommended path uses separate app copies and data directories, validates the installed Roblox version and verifies copies before launch.
+`AccountStore` connects the interface to the core services. `ParallelRobloxLauncher` checks the installed Player version before launch with `openUpdater: false`. Only an explicit updater request can open the installer after a running-client check. The sidebar status is independent of failed-launch recovery. Selection changes invalidate pending retries.
 
-`AccountRepository` stores account metadata. `KeychainVault` stores sign-ins and encrypted profile notes. Treat session values, tickets, private server links, and notes as private. Do not add them to logs, diagnostics, analytics, or normal backups.
+`AccountRepository` stores account metadata. `KeychainVault` stores sign-ins and private server links. `KeychainProfileNoteVault` stores notes separately. Treat session values, tickets, private server links, and notes as private. Do not add them to logs, diagnostics, analytics, or normal backups.
+
+`RobloxAPIRedirectPolicy` restricts Roblox API redirects to the original HTTPS host and standard port. The ticket request checks the response status before accepting a ticket. For the official client, Stop checks the recorded process identifier, start time and bundle before requesting termination.
 
 ## Finding the right code
 
@@ -30,7 +32,11 @@ Related tests are in `Tests/RAMacAppTests` and `Tests/RAMacCoreTests`.
 
 ## Backups and updates
 
-`MetadataArchiveService` exports and imports metadata. Normal exports exclude sign-ins, notes, and private links; imports preserve existing Keychain items. `SoftwareUpdateService` validates downloaded updates and supports backup and restore. Tests cover both successful operations and failure recovery.
+`MigrationPreview` reads the current user's original metadata or a selected backup, then checks the source again before import. `MetadataArchiveService` matches Roblox user IDs and remaps Launch Set assignments. `MetadataImportTransaction` locks the destination, rechecks the saved revision and stages the four metadata files and their backups. A journal records checksums and an optional receipt for a Keychain write. Recovery runs before the repositories load. The journal contains no private links or sign-ins.
+
+`PrivateMetadataFile` stages new files with owner-only access before replacement. Import resolves source groups into fixed Launch Set membership. Existing local sets keep dynamic group selection. Saved game fields keep only recognized numeric place IDs.
+
+`SoftwareUpdateService` validates downloaded updates and supports backup and restore. Ad hoc builds use manual updates. Release packaging requires a certificate fingerprint from an independent, trusted release record. See [signing and release checks](../development#release).
 
 The updater checks the release asset digests, published checksum, update signature, app identity, code-signing certificate, and both supported processor architectures. It keeps a backup of the installed app and can restore it if replacement fails. Preserve those checks and recovery behavior when changing updates. A normal update must not need administrator privileges.
 

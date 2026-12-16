@@ -8,15 +8,15 @@ You need macOS 13 or later and Roblox installed at `/Applications/Roblox.app`. T
 
 ## Install the manager
 
-1. Download the ZIP from the [latest release](https://github.com/rchase999/Roblox-Account-Manager-Mac/releases).
-2. Extract the ZIP and move **Roblox Account Manager Community.app** to Applications.
-3. Open the manager.
+Community 1.5.0 is a local candidate. [Build it from source](../development) on the `feature/1.5.0` branch. A project-signed 1.5.0 download is still pending.
 
-macOS may block the first launch because the app is not notarized by Apple. To open it, go to **System Settings > Privacy & Security** and select **Open Anyway**.
+For a published build, download the ZIP from [Community releases](https://github.com/rchase999/Roblox-Account-Manager-Mac/releases), extract it, and move **Roblox Account Manager Community.app** to Applications.
 
 If macOS says the app is damaged, download it again from the [latest release](https://github.com/rchase999/Roblox-Account-Manager-Mac/releases) and replace your copy. If macOS still reports damage or warns that the app is harmful, do not open it. Report the warning on the [project’s GitHub page](https://github.com/rchase999/Roblox-Account-Manager-Mac/issues).
 
 ## Add an account
+
+Already using Community 1.4? Your profiles use the same library. To bring over profiles from the original manager or a backup, [preview the import](./backup#import-profiles-or-a-backup) under each person's Mac login.
 
 1. Select **Add Account**.
 2. Use **Sign In on Roblox** and sign in on the Roblox page.
@@ -26,6 +26,8 @@ If macOS says the app is damaged, download it again from the [latest release](ht
 The manager stores the Roblox sign-in in macOS Keychain. It does not save your password. See [Accounts and groups](./accounts) for sign-in recovery and profile details.
 
 ## Launch a game
+
+Check the Player status in the sidebar. If an update is required, let everyone finish playing before [opening the updater](./troubleshooting#roblox-closes-immediately).
 
 1. Select an account in the list, or select the checkboxes for multiple accounts.
 2. Select **Choose Game**, paste a Roblox game link, and select **Find Game**. Select **Choose** for the result.
@@ -39,9 +41,13 @@ The manager stores the Roblox sign-in in macOS Keychain. It does not save your p
   <figcaption>Select the checkboxes beside the accounts you want to launch together. Select the image to view it full size.</figcaption>
 </figure>
 
-To open Roblox without joining a game, select **Open Roblox App** or **Open Roblox Apps**. Use **Stop All** to close managed clients.
+To open Roblox without joining a game, select **Open Roblox App** or **Open Roblox Apps**. Use **Stop** for one managed client. For the official Player, Community checks the tracked process and its start time before closing it. **Stop All** disconnects managed games, so finish playing first.
+
+If **Stop All** cannot confirm shutdown, check for remaining managed windows and close them normally. If an official Player was started by an older version, Community leaves it unmanaged because the old record has no start time. Quit it manually when you finish playing.
 
 ## Update the manager
+
+Local builds use manual updates. Rebuild from the intended source and replace your local copy. A different signature may require Keychain approval or another sign-in. The following steps apply to project-signed builds with automatic updates enabled.
 
 1. Choose **Roblox Account Manager > Check for Updates**.
 2. If an update is available, select **Download Update**.

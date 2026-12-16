@@ -2,14 +2,17 @@
 
 ## Roblox closes immediately
 
-1. Update the manager and select **Stop All**.
-2. If the manager opens the Roblox updater, let it finish and quit Roblox. Select **Check Roblox Version**, then **Retry Launch**.
-3. If Roblox also closes when you open it directly, try updating or reinstalling Roblox before trying the manager again.
-4. Open **Tools > Diagnostics and Backup** and select **Run Check**. The results can help identify a problem with Roblox, saved sign-ins, or the manager’s files.
+1. Check the sidebar or **Running Accounts** for Player status. Community checks the version at startup and before launch. These checks leave active games running and never open the updater.
+2. If Player is missing, install it from roblox.com. If the version check is unavailable, check your connection and use the refresh button.
+3. If Player is outdated, let everyone on the Mac finish their games and quit Player before selecting **Open Roblox Updater**. Let the updater finish, quit Roblox, and select **Check Roblox Version**.
+4. Use **Retry Launch** if offered. Changing accounts, games, or servers clears the old retry. Start the new selection directly.
+5. If Roblox also closes when you open it directly, try reinstalling it. Open **Tools > Diagnostics and Backup** and select **Run Check** to investigate further.
 
 ## An account is signed out
 
 Select the account, choose **Check Account** in its profile, and use **Sign In Again** if offered. Sign in as the same account. See [Check a sign-in](./accounts#check-a-sign-in).
+
+Community rejects Roblox API redirects that leave the original HTTPS host. If the app cannot reach Roblox, check your connection and select **Retry Check**. Error messages omit raw service responses to protect private details.
 
 ## Windows do not move
 
@@ -23,11 +26,11 @@ The server may be full or closed, or an account may not have access. Refresh the
 
 ## An update cannot be installed
 
-If the updater cannot install a release, download the [latest release](https://github.com/rchase999/Roblox-Account-Manager-Mac/releases), extract it, and replace the manager in Applications. If the manager cannot write to its current location, move it to Applications and try again. Saved accounts stay available.
+The local 1.5.0 candidate uses manual updates. [Build a new copy](../development) to update it. For project-signed releases, check [Community releases](https://github.com/rchase999/Roblox-Account-Manager-Mac/releases) if the manager cannot install an update.
 
 ## Keychain asks for access
 
-The first time **Roblox Account Manager Keychain** opens an existing Keychain item, macOS may ask for access. Select **Always Allow** to keep that approval for future updates. Use the copy in Applications.
+macOS may ask for access when the app or its Keychain helper changes. Check that the request comes from the copy you intended to open. After resolving the prompt, use **Retry Check**. If an earlier local build's saved sign-in is unavailable, use **Sign In Again** when offered.
 
 ## Ask for help
 

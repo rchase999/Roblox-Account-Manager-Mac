@@ -2,15 +2,15 @@
 
 This independent fork of [intraducine’s Mac port](https://github.com/intraducine/Roblox-Account-Manager-Mac) runs several Roblox accounts on one Mac. Each account has a separate Roblox app copy and data folder. Sign-ins and profile notes stay in macOS Keychain.
 
-**1.4.0 release candidate** · [What changed](CHANGELOG.md) · [User guide](docs/USER_GUIDE.md) · [Build from source](docs/DEVELOPMENT.md)
+**1.5.0 local candidate** · [What changed](CHANGELOG.md) · [User guide](docs/USER_GUIDE.md) · [Build from source](docs/DEVELOPMENT.md)
 
 ## Install
 
 You need **macOS 13 or newer** and Roblox at /Applications/Roblox.app. The universal build supports Apple silicon and Intel.
 
-Build this candidate using the [development guide](docs/DEVELOPMENT.md). Project-signed packages will appear under [Community releases](https://github.com/rchase999/Roblox-Account-Manager-Mac/releases).
+Build this candidate from `feature/1.5.0` using the [development guide](docs/DEVELOPMENT.md). Local builds use manual updates. A project-signed 1.5.0 package is still pending. See the [security review and outstanding release checks](docs/SECURITY-AUDIT-1.5.0.md).
 
-Community can run alongside the original manager. It keeps separate accounts, Keychain entries, and settings. Use **Diagnostics and Backup** to transfer metadata, then sign in again.
+Already using Community 1.4? Your library stays in place. To bring profiles from the original manager, each Mac user can open **Tools → Diagnostics and Backup → Check v1.3** or **Choose Backup…**. [Preview the changes](docs/USER_GUIDE.md#import-profiles), keep local edits or choose incoming details, then sign in again for new profiles.
 
 ## Start playing
 
@@ -19,7 +19,7 @@ Community can run alongside the original manager. It keeps separate accounts, Ke
 3. Select **Choose Game** and paste a Roblox game link. Keep **Let Roblox choose** or choose another server.
 4. Select **Launch Game** for one account or **Launch Accounts** for several.
 
-To open Roblox without joining a game, use **Open Roblox App** or **Open Roblox Apps**. Use **Stop All** to close the managed clients.
+To open Roblox without joining a game, use **Open Roblox App** or **Open Roblox Apps**. Use **Stop** for one tracked client or **Stop All** for all managed clients. Check the accounts first because stopping a client disconnects its game.
 
 ## More features
 
@@ -27,7 +27,7 @@ Use **Launch Defaults** for window layouts, **Launch Sets** for saved setups, an
 
 ## If Roblox closes at once
 
-If Roblox needs an update and is not running, the manager opens the Roblox updater. Let it finish, quit Roblox, then retry one account. If Roblox also closes outside the manager, see [launch troubleshooting](docs/USER_GUIDE.md#roblox-closes-at-once).
+Check Player status in the sidebar. If an update is required, let everyone finish their games and close Player, then select **Open Roblox Updater**. Version checks leave games running. See [launch troubleshooting](docs/USER_GUIDE.md#roblox-closes-at-once).
 
 The optional modified fallback can cause account restrictions.
 

@@ -25,7 +25,13 @@ An account can belong to more than one group. Deleting a group removes it from a
 
 ## Check a sign-in
 
-Select an account and choose **Check Account** in its profile. If the app shows **Sign In Again**, select it, sign in to that Roblox account, and choose **Save and Continue**. Your profile details, groups, notes, favorite games, and Launch Sets stay the same.
+Select an account and choose **Check Account** in its profile. After an import, **Diagnostics and Backup** also lists the newly added accounts that need attention.
+
+- For **Signed out** or **Different account detected**, select **Sign In Again**, sign in as the named Roblox account, and choose **Save and Continue**. Community checks the Roblox user ID before saving. A different account cannot replace your saved sign-in.
+- If Keychain is unavailable, unlock your Mac or resolve the access prompt, then select **Retry Check**.
+- If Community cannot reach Roblox, check your connection and select **Retry Check**.
+
+Cancelling a check leaves the profile saved. You can check it again later. Closing an older account website window preserves a newer sign-in.
 
 Open **Add Account** from the sidebar or the three-dot **More** menu. Choose **Sign In on Roblox** or **Paste .ROBLOSECURITY**. For passkeys, sign in with your regular browser and use **Paste .ROBLOSECURITY** in the app. Protect the session value like a password.
 

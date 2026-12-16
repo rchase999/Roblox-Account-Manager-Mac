@@ -37,6 +37,14 @@ cleanup_audit_dir() {
 trap cleanup_audit_dir EXIT
 
 if (( requires_update_pin )); then
+    if [[ -z "$expected_project_certificate_sha256" ]]; then
+        print -u2 "Set RAM_EXPECTED_PROJECT_CERT_SHA256 from the approved release signing record."
+        exit 1
+    fi
+    if [[ ! "$expected_project_certificate_sha256" =~ '^[a-f0-9]{64}$' ]]; then
+        print -u2 "RAM_EXPECTED_PROJECT_CERT_SHA256 must be a lowercase SHA-256 certificate fingerprint."
+        exit 1
+    fi
     project_certificate_pem=$(
         /usr/bin/security find-certificate -c "$project_signing_label" -p 2>/dev/null || true
     )
@@ -51,13 +59,6 @@ if (( requires_update_pin )); then
             | /usr/bin/awk -F= '{print tolower($2)}' \
             | /usr/bin/tr -d ':'
     )
-    if [[ -z "$expected_project_certificate_sha256" ]]; then
-        expected_project_certificate_sha256="$installed_project_certificate_sha256"
-    fi
-    if [[ ! "$expected_project_certificate_sha256" =~ '^[a-f0-9]{64}$' ]]; then
-        print -u2 "RAM_EXPECTED_PROJECT_CERT_SHA256 must be a lowercase SHA-256 certificate fingerprint."
-        exit 1
-    fi
     if [[ "$expected_project_certificate_sha256" != "$installed_project_certificate_sha256" ]]; then
         print -u2 "RAM_EXPECTED_PROJECT_CERT_SHA256 does not match the installed project certificate."
         exit 1

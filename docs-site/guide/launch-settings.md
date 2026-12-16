@@ -30,6 +30,8 @@ Tiling fits up to four profiles on each display around the menu bar and Dock. If
 
 A set can use your saved window layout or a layout of its own. It includes the current members of any groups you select. When you add a group, the app also selects its current members individually. If you later remove someone from the group, check whether they are still selected in the set.
 
+Imported sets start with a fixed list of the source accounts. To follow changes in a local group, edit the imported set and choose that group. Review the individual selections before saving.
+
 You can also select **Save as Launch Set** in the batch screen. Pin a set to run it from the Accounts sidebar. A set that uses a public server opens the server list for its saved game each time.
 
 Use **Per-Account Options** to pick a game, select a saved private server, or change graphics and sound for each account. You can leave **Shared Game** blank when every selected account has a game. **Choose a player** requires every account to use the shared game.
