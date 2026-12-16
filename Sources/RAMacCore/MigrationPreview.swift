@@ -103,7 +103,7 @@ public struct MigrationPreview: Sendable {
         var archive = snapshot.archive
         let supportsLinks: Bool
         if case .legacy = source { supportsLinks = false } else { supportsLinks = true }
-        let summary = archive.prepareForImport(allowPrivateLinks: supportsLinks)
+        let summary = try archive.prepareForImport(allowPrivateLinks: supportsLinks)
         hasPrivateLinks = summary.hasLinks
         unsupportedServerCount = summary.dropped
         incoming = archive
@@ -121,7 +121,7 @@ public struct MigrationPreview: Sendable {
         }
         var archive = incoming
         if !includePrivateLinks && hasPrivateLinks {
-            _ = archive.prepareForImport(allowPrivateLinks: false)
+            _ = try archive.prepareForImport(allowPrivateLinks: false)
         }
         let conflicts = rows.lazy.filter { $0.status == .conflicting }.map(\.userID)
         return MetadataArchiveService().importData(
@@ -133,7 +133,8 @@ public struct MigrationPreview: Sendable {
 extension MetadataArchive {
     // Only a user-selected archive can carry portable links. A Keychain reference
     // or saved library UUID is meaningful solely to the installation that wrote it.
-    mutating func prepareForImport(allowPrivateLinks: Bool) -> (hasLinks: Bool, dropped: Int) {
+    mutating func prepareForImport(allowPrivateLinks: Bool) throws -> (hasLinks: Bool, dropped: Int) {
+        try resolveSourceGroups()
         var hasLinks = false
         var dropped = 0
         func portableLink(_ raw: String) -> String? {
@@ -147,6 +148,10 @@ extension MetadataArchive {
         }
         for index in accounts.indices {
             accounts[index].notes = ""
+            // Some legacy game fields hold a full URL. Keep only the numeric place.
+            let game = accounts[index].savedPlaceID
+            if !RobloxServerSelection.savedValue(game).persistedValue.isEmpty { dropped += 1 }
+            accounts[index].savedPlaceID = RobloxGameReference.placeID(from: game).map(String.init) ?? ""
             let value = accounts[index].savedServer
             if !value.isEmpty { accounts[index].savedServer = portableLink(value) ?? "" }
         }
@@ -161,6 +166,30 @@ extension MetadataArchive {
             }
         }
         return (hasLinks, dropped)
+    }
+
+    // Resolve group names only against the source. A same-named local group
+    // must never add an unrelated signed-in account to an imported Launch Set.
+    private mutating func resolveSourceGroups() throws {
+        guard launchSets.contains(where: { !$0.groupNames.isEmpty }) else { return }
+        func key(_ group: String) -> String { group.folding(options: .caseInsensitive, locale: nil) }
+        var members: [String: [UUID]] = [:]
+        for account in accounts {
+            for group in account.groups { members[key(group), default: []].append(account.id) }
+        }
+        // Bound materialized memberships to the equivalent archive budget in UUIDs.
+        var remaining = MetadataArchiveService.maximumArchiveBytes / 39
+        for index in launchSets.indices where !launchSets[index].groupNames.isEmpty {
+            var ids = Set(launchSets[index].accountIDs)
+            for group in launchSets[index].groupNames {
+                guard let matches = members[key(group)] else { continue }
+                guard matches.count <= remaining else { throw MetadataArchiveService.ArchiveError.tooManyRecords }
+                remaining -= matches.count
+                ids.formUnion(matches)
+            }
+            launchSets[index].accountIDs = Array(ids)
+            launchSets[index].groupNames = []
+        }
     }
 }
 

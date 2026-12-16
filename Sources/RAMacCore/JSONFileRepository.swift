@@ -51,9 +51,9 @@ public final class JSONFileRepository<Record: Codable & Sendable>: @unchecked Se
                 )
             }
             do {
-                let backupData = try Data(contentsOf: backupURL)
+                let backupData = try PrivateMetadataFile.read(backupURL)
                 let records = try decoder.decode([Record].self, from: backupData)
-                try backupData.write(to: fileURL, options: [.atomic, .completeFileProtection])
+                try PrivateMetadataFile.write(backupData, to: fileURL)
                 return JSONFileRepositoryLoadResult(records: records, recoveredFromBackup: true)
             } catch {
                 throw RepositoryError.unreadable(
@@ -65,21 +65,21 @@ public final class JSONFileRepository<Record: Codable & Sendable>: @unchecked Se
     }
 
     public func save(_ records: [Record]) throws {
-        try fileManager.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try PrivateMetadataFile.createDirectory(fileURL.deletingLastPathComponent(), using: fileManager)
         if fileManager.fileExists(atPath: fileURL.path) {
-            let currentData = try Data(contentsOf: fileURL)
+            let currentData = try PrivateMetadataFile.read(fileURL)
             _ = try decoder.decode([Record].self, from: currentData)
-            try currentData.write(to: backupURL, options: [.atomic, .completeFileProtection])
+            try PrivateMetadataFile.write(currentData, to: backupURL)
         } else if fileManager.fileExists(atPath: backupURL.path) {
             throw RepositoryError.unreadable(
                 fileName: fileURL.lastPathComponent, reason: "Reload its backup before saving changes."
             )
         }
-        try encoder.encode(records).write(to: fileURL, options: [.atomic, .completeFileProtection])
+        try PrivateMetadataFile.write(encoder.encode(records), to: fileURL)
     }
 
     private func decodeRecords(at url: URL) throws -> [Record] {
-        try decoder.decode([Record].self, from: Data(contentsOf: url))
+        try decoder.decode([Record].self, from: PrivateMetadataFile.read(url))
     }
 
     public enum RepositoryError: LocalizedError {

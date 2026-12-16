@@ -40,7 +40,7 @@ public final class AccountRepository: @unchecked Sendable {
                 guard let migrateLegacyNote else { throw RepositoryError.recoveryRequired }
                 try migrateLegacyNote(account)
             }
-            try encoder.encode(recovered).write(to: file, options: [.atomic, .completeFileProtection])
+            try PrivateMetadataFile.write(encoder.encode(recovered), to: file)
             try scrubLegacyNotesFromBackup()
             return JSONFileRepositoryLoadResult(records: recovered, recoveredFromBackup: true)
         }
@@ -49,7 +49,7 @@ public final class AccountRepository: @unchecked Sendable {
     }
 
     private func readAccounts(at file: URL) throws -> [ManagedAccount] {
-        let accounts = try decoder.decode([ManagedAccount].self, from: Data(contentsOf: file))
+        let accounts = try decoder.decode([ManagedAccount].self, from: PrivateMetadataFile.read(file))
         guard Set(accounts.map(\.id)).count == accounts.count,
               Set(accounts.map(\.userID)).count == accounts.count else {
             throw RepositoryError.duplicateAccount
@@ -58,35 +58,32 @@ public final class AccountRepository: @unchecked Sendable {
     }
 
     public func save(_ accounts: [ManagedAccount]) throws {
-        try fileManager.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
+        try PrivateMetadataFile.createDirectory(dataDirectory, using: fileManager)
         let file = dataDirectory.appendingPathComponent("Accounts.json")
         let backup = dataDirectory.appendingPathComponent("Accounts.backup.json")
 
         if fileManager.fileExists(atPath: file.path) {
             let previousAccounts = try readAccounts(at: file)
-            try encoder.encode(previousAccounts).write(to: backup, options: [.atomic, .completeFileProtection])
+            try PrivateMetadataFile.write(encoder.encode(previousAccounts), to: backup)
         } else if fileManager.fileExists(atPath: backup.path) {
             throw RepositoryError.recoveryRequired
         }
 
-        try encoder.encode(accounts).write(to: file, options: [.atomic, .completeFileProtection])
+        try PrivateMetadataFile.write(encoder.encode(accounts), to: file)
     }
 
     public func loadGroups() throws -> [String] {
         let file = dataDirectory.appendingPathComponent("Groups.json")
         guard fileManager.fileExists(atPath: file.path) else { return [] }
         return ManagedAccount.normalizedGroups(
-            try decoder.decode([String].self, from: Data(contentsOf: file))
+            try decoder.decode([String].self, from: PrivateMetadataFile.read(file))
         )
     }
 
     public func saveGroups(_ groups: [String]) throws {
-        try fileManager.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
+        try PrivateMetadataFile.createDirectory(dataDirectory, using: fileManager)
         let file = dataDirectory.appendingPathComponent("Groups.json")
-        try encoder.encode(ManagedAccount.normalizedGroups(groups)).write(
-            to: file,
-            options: [.atomic, .completeFileProtection]
-        )
+        try PrivateMetadataFile.write(encoder.encode(ManagedAccount.normalizedGroups(groups)), to: file)
     }
 
     public static func defaultDataDirectory(fileManager: FileManager = .default) -> URL {
@@ -97,11 +94,11 @@ public final class AccountRepository: @unchecked Sendable {
     private func scrubLegacyNotesFromBackup() throws {
         let backup = dataDirectory.appendingPathComponent("Accounts.backup.json")
         guard fileManager.fileExists(atPath: backup.path) else { return }
-        guard let data = try? Data(contentsOf: backup),
+        guard let data = try? PrivateMetadataFile.read(backup),
               let rows = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
               rows.contains(where: { $0["notes"] != nil }),
               let accounts = try? readAccounts(at: backup) else { return }
-        try encoder.encode(accounts).write(to: backup, options: [.atomic, .completeFileProtection])
+        try PrivateMetadataFile.write(encoder.encode(accounts), to: backup)
     }
 
     public enum RepositoryError: LocalizedError {

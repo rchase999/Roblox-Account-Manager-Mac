@@ -107,6 +107,44 @@ final class SoftwareUpdateServiceTests: XCTestCase {
         XCTAssertEqual(result, .upToDate(currentVersion: "1.0.3"))
     }
 
+    func testReleaseHistoryRejectsExcessiveDeclaredSizeBeforeDecoding() async throws {
+        SoftwareUpdateURLProtocol.handler = { request in
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: 200, httpVersion: "HTTP/1.1",
+                headerFields: ["Content-Length": "5242881"]
+            )!
+            return (response, Data("[]".utf8))
+        }
+        do {
+            _ = try await makeService().releaseHistory()
+            XCTFail("Expected the oversized response to be refused")
+        } catch let error as SoftwareUpdateError {
+            XCTAssertEqual(error, .downloadFailed)
+        }
+    }
+
+    func testAssetStreamStopsAtDeclaredSizeWithoutContentLength() async throws {
+        SoftwareUpdateURLProtocol.handler = { request in
+            let name = request.url!.lastPathComponent
+            if name == "releases" {
+                return Self.response(request, "[\(Self.releaseJSON(version: "1.5.1"))]")
+            }
+            let count = name.hasSuffix(".sig") ? 72 : name.hasSuffix(".sha256") ? 90 : 101
+            return Self.response(request, String(repeating: "a", count: count))
+        }
+        let service = makeService()
+        guard case .available(let release) = try await service.check(currentVersion: "1.5.0") else {
+            return XCTFail("Expected the test release")
+        }
+        XCTAssertEqual(release.archive.byteCount, 100)
+        do {
+            _ = try await service.downloadAndPrepare(release, currentApplicationURL: Bundle.main.bundleURL)
+            XCTFail("Expected a refusal before checksum validation")
+        } catch let error as SoftwareUpdateError {
+            XCTAssertEqual(error, .downloadFailed)
+        }
+    }
+
     func testChecksumParsingRequiresTheExpectedFilename() {
         let digest = String(repeating: "a", count: 64)
         XCTAssertEqual(

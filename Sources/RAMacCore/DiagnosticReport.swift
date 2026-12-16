@@ -175,12 +175,22 @@ public actor DiagnosticService {
             ))
         }
 
-        if let first = accounts.first {
+        checks += await Self.serviceChecks(for: accounts.first?.userID, social: social, servers: servers)
+        return DiagnosticReport(checks: checks)
+    }
+
+    // Public service errors may contain request URLs or account details. Export
+    // only fixed messages, including when a provider throws an unfamiliar error.
+    static func serviceChecks(
+        for userID: Int64?, social: any RobloxSocialProviding, servers: any RobloxPublicServerProviding
+    ) async -> [DiagnosticCheck] {
+        var checks: [DiagnosticCheck] = []
+        if let userID {
             do {
-                _ = try await social.friends(of: first.userID)
+                _ = try await social.friends(of: userID)
                 checks.append(DiagnosticCheck(id: "social", title: "Friends service", status: .passed, message: "The Roblox friends service is reachable."))
             } catch {
-                checks.append(DiagnosticCheck(id: "social", title: "Friends service", status: .warning, message: error.localizedDescription))
+                checks.append(DiagnosticCheck(id: "social", title: "Friends service", status: .warning, message: "The Roblox friends service could not be checked."))
             }
         } else {
             checks.append(DiagnosticCheck(id: "social", title: "Friends service", status: .warning, message: "Add an account before checking the friends service."))
@@ -190,9 +200,9 @@ public actor DiagnosticService {
             _ = try await servers.publicServers(placeID: 1818, cursor: nil)
             checks.append(DiagnosticCheck(id: "servers", title: "Public server service", status: .passed, message: "The Roblox public server service is reachable."))
         } catch {
-            checks.append(DiagnosticCheck(id: "servers", title: "Public server service", status: .warning, message: error.localizedDescription))
+            checks.append(DiagnosticCheck(id: "servers", title: "Public server service", status: .warning, message: "The public server service could not be checked."))
         }
-        return DiagnosticReport(checks: checks)
+        return checks
     }
 
     private func preparedUnmodifiedCopies(in root: URL) -> [URL] {

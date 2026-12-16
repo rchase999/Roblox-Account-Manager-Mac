@@ -250,7 +250,7 @@ public struct RobloxSocialAPIClient: RobloxSocialProviding, Sendable {
         var attempt = 0
         while true {
             do {
-                let (data, response) = try await session.data(for: request)
+                let (data, response) = try await session.data(for: request, delegate: RobloxAPIRedirectPolicy.shared)
                 guard let http = response as? HTTPURLResponse else { throw RobloxSocialAPIError.invalidResponse }
                 switch http.statusCode {
                 case 200...299: return data

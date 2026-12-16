@@ -429,9 +429,7 @@ final class AccountStore: ObservableObject {
             try MetadataImportTransaction(dataDirectory: repository.dataDirectory).recover(vault: vault)
             var storageWarnings: [String] = []
             let loadedAccounts = try repository.loadWithRecovery { account in
-                if try self.profileNoteVault.readNote(for: account.id) == nil {
-                    try self.profileNoteVault.saveNote(account.notes, for: account.id)
-                }
+                _ = try self.profileNoteVault.loadNotes(for: [account.id], migrating: [account.id: account.notes])
             }
             accounts = loadedAccounts.records
             if loadedAccounts.recoveredFromBackup {
@@ -2488,17 +2486,17 @@ final class AccountStore: ObservableObject {
     }
 
     private func loadSecureProfileNotes() throws -> Bool {
-        var removedPlainTextNote = false
-        for index in accounts.indices {
-            let legacyNote = accounts[index].notes
-            if let savedNote = try profileNoteVault.readNote(for: accounts[index].id) {
-                accounts[index].notes = savedNote
-            } else if !legacyNote.isEmpty {
-                try profileNoteVault.saveNote(legacyNote, for: accounts[index].id)
-            }
-            if !legacyNote.isEmpty { removedPlainTextNote = true }
+        var legacy: [UUID: String] = [:]
+        for account in accounts where !account.notes.isEmpty {
+            legacy[account.id] = account.notes
         }
-        return removedPlainTextNote
+        let notes = try profileNoteVault.loadNotes(for: Set(accounts.map(\.id)), migrating: legacy)
+        for index in accounts.indices {
+            if let savedNote = notes[accounts[index].id] {
+                accounts[index].notes = savedNote
+            }
+        }
+        return !legacy.isEmpty
     }
 
     private func saveSecureProfileNote(_ note: String, for accountID: UUID) throws {
@@ -2533,8 +2531,8 @@ final class AccountStore: ObservableObject {
 
         isWorking = true
         isStoppingAll = true
-        launchStatus = "Stopping all Roblox clients"
-        batchStatus = "Stopping all Roblox clients"
+        launchStatus = "Stopping all managed Roblox clients"
+        batchStatus = "Stopping all managed Roblox clients"
         defer {
             isWorking = false
             isStoppingAll = false
@@ -2544,16 +2542,17 @@ final class AccountStore: ObservableObject {
         let failedAccountIDs = accountIDs.subtracting(stoppedAccountIDs)
 
         await refreshRunningInstances()
-        if runningAccountIDs.isEmpty {
-            launchStatus = "Stopped all Roblox clients"
-            batchStatus = "All Roblox clients stopped"
+        let unconfirmed = failedAccountIDs.union(runningAccountIDs)
+        if unconfirmed.isEmpty {
+            launchStatus = "Stopped all managed Roblox clients"
+            batchStatus = "All managed Roblox clients stopped"
         } else {
-            let failedCount = max(failedAccountIDs.count, runningAccountIDs.count)
-            launchStatus = "Some Roblox clients are still closing"
-            batchStatus = "\(failedCount) client\(failedCount == 1 ? "" : "s") still running"
+            let count = unconfirmed.count
+            launchStatus = "Could not confirm that all managed Roblox clients stopped"
+            batchStatus = "Could not confirm shutdown for \(count) managed client\(count == 1 ? "" : "s")"
             notice = Notice(
-                title: "Some Roblox clients did not stop",
-                message: "Close the remaining Roblox windows normally, then try again."
+                title: launchStatus,
+                message: "Check for remaining managed Roblox windows and close them normally."
             )
         }
     }

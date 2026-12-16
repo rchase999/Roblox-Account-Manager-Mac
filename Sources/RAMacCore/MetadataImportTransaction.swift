@@ -57,7 +57,7 @@ public struct MetadataImportTransaction: Sendable {
             for name in Self.files { _ = try exists(directory.appendingPathComponent(name)) }
             guard try exists(staging, isDirectory: true) else { return }
             if try exists(journalURL) {
-                let journal = try JSONDecoder().decode(Journal.self, from: Data(contentsOf: journalURL))
+                let journal = try JSONDecoder().decode(Journal.self, from: PrivateMetadataFile.read(journalURL))
                 if let receipt = journal.receipt {
                     guard let vault else { throw ImportError.recoveryRequired }
                     if try vault.readPrivateServerCapabilities()[ImportedCapabilities.receiptKey] == receipt.uuidString {
@@ -239,8 +239,7 @@ public struct MetadataImportTransaction: Sendable {
     }
 
     private func write(_ data: Data, to url: URL) throws {
-        try data.write(to: url, options: [.atomic, .completeFileProtection])
-        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try PrivateMetadataFile.write(data, to: url)
     }
 
     private func replace(_ target: URL, with source: URL) throws {
@@ -251,7 +250,7 @@ public struct MetadataImportTransaction: Sendable {
         var result: [String: Data] = [:]
         for name in Self.files {
             let url = directory.appendingPathComponent(name)
-            if try exists(url) { result[name] = try Data(contentsOf: url) }
+            if try exists(url) { result[name] = try PrivateMetadataFile.read(url) }
         }
         return result
     }
@@ -262,7 +261,7 @@ public struct MetadataImportTransaction: Sendable {
 
     private func checksum(_ url: URL) throws -> Data? {
         guard try exists(url) else { return nil }
-        return Data(SHA256.hash(data: try Data(contentsOf: url)))
+        return Data(SHA256.hash(data: try PrivateMetadataFile.read(url)))
     }
 
     /// Old files are copied byte-for-byte to allow exact rollback. Check both generations

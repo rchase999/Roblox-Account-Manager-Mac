@@ -47,7 +47,23 @@ extension KeychainItemAccess: SessionItemAccess {}
 public protocol ProfileNoteVault: Sendable {
     func saveNote(_ note: String, for accountID: UUID) throws
     func readNote(for accountID: UUID) throws -> String?
+    func loadNotes(for accountIDs: Set<UUID>, migrating legacy: [UUID: String]) throws -> [UUID: String]
     func deleteNote(for accountID: UUID) throws
+}
+
+public extension ProfileNoteVault {
+    func loadNotes(for accountIDs: Set<UUID>, migrating legacy: [UUID: String]) throws -> [UUID: String] {
+        var result: [UUID: String] = [:]
+        for id in accountIDs {
+            if let saved = try readNote(for: id) {
+                result[id] = saved
+            } else if let note = legacy[id], !note.isEmpty {
+                try saveNote(note, for: id)
+                result[id] = note
+            }
+        }
+        return result
+    }
 }
 
 public enum ProfileNoteVaultError: LocalizedError {
@@ -89,6 +105,33 @@ public enum SecretVaultError: LocalizedError {
     }
 }
 
+// Each container is one Keychain item. Darwin open(2) serializes read-modify-write
+// across app instances. No secrets are written to the per-user lock files.
+private enum KeychainContainer: String {
+    case sessions = "sessions-v2"
+    case notes = "notes-v1"
+
+    private var unavailable: Error {
+        switch self {
+        case .sessions: return SecretVaultError.unexpectedStatus(errSecNotAvailable)
+        case .notes: return ProfileNoteVaultError.unexpectedStatus(errSecNotAvailable)
+        }
+    }
+
+    func acquire() throws -> Int32 {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(".ramac-\(rawValue).lock")
+        let fd = open(url.path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_EXLOCK, 0o600)
+        guard fd >= 0 else { throw unavailable }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_nlink == 1,
+              info.st_mode & S_IFMT == S_IFREG else {
+            close(fd)
+            throw unavailable
+        }
+        return fd
+    }
+}
+
 public final class KeychainVault: SecretVault, @unchecked Sendable {
     private struct SessionContainer: Codable {
         var version = 2
@@ -109,23 +152,8 @@ public final class KeychainVault: SecretVault, @unchecked Sendable {
         self.access = access
     }
 
-    // All sign-ins and private links share a single Keychain item. Darwin open(2) acquires
-    // the lock across app instances. No secrets are stored in this per-user lock file.
-    private func lockContainer() throws -> Int32 {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(".ramac-sessions-v2.lock")
-        let fd = open(url.path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW | O_EXLOCK, 0o600)
-        guard fd >= 0 else { throw SecretVaultError.unexpectedStatus(errSecNotAvailable) }
-        var info = stat()
-        guard fstat(fd, &info) == 0, info.st_uid == geteuid(), info.st_nlink == 1,
-              info.st_mode & S_IFMT == S_IFREG else {
-            close(fd)
-            throw SecretVaultError.unexpectedStatus(errSecNotAvailable)
-        }
-        return fd
-    }
-
     public func save(_ secret: String, for accountID: UUID) throws {
-        let fd = try lockContainer()
+        let fd = try KeychainContainer.sessions.acquire()
         defer { close(fd) }
         var sessions = try loadSessionsLocked()
         sessions[accountID.uuidString] = secret
@@ -133,7 +161,7 @@ public final class KeychainVault: SecretVault, @unchecked Sendable {
     }
 
     public func read(for accountID: UUID) throws -> String? {
-        let fd = try lockContainer()
+        let fd = try KeychainContainer.sessions.acquire()
         defer { close(fd) }
         var sessions = try loadSessionsLocked()
         let account = accountID.uuidString
@@ -153,7 +181,7 @@ public final class KeychainVault: SecretVault, @unchecked Sendable {
     }
 
     public func delete(for accountID: UUID) throws {
-        let fd = try lockContainer()
+        let fd = try KeychainContainer.sessions.acquire()
         defer { close(fd) }
         var sessions = try loadSessionsLocked()
         sessions[accountID.uuidString] = nil
@@ -171,7 +199,7 @@ public final class KeychainVault: SecretVault, @unchecked Sendable {
     }
 
     public func savePrivateServerCapabilities(_ capabilities: [String: String]) throws {
-        let fd = try lockContainer()
+        let fd = try KeychainContainer.sessions.acquire()
         defer { close(fd) }
         let previous = try loadSessionsLocked()
         func isLink(_ key: String) -> Bool {
@@ -184,13 +212,13 @@ public final class KeychainVault: SecretVault, @unchecked Sendable {
     }
 
     public func readPrivateServerCapabilities() throws -> [String: String] {
-        let fd = try lockContainer()
+        let fd = try KeychainContainer.sessions.acquire()
         defer { close(fd) }
         return try loadSessionsLocked().filter { $0.key.hasPrefix(Self.privateServerPrefix) }
     }
 
     public func importPrivateServerCapabilities(_ additions: [String: String], receipt: UUID) throws {
-        let fd = try lockContainer()
+        let fd = try KeychainContainer.sessions.acquire()
         defer { close(fd) }
         var sessions = try loadSessionsLocked()
         try ImportedCapabilities.merge(additions, receipt: receipt, into: &sessions)
@@ -282,37 +310,55 @@ public final class KeychainProfileNoteVault: ProfileNoteVault, @unchecked Sendab
     }
 
     private static let containerAccount = "notes-v1"
-    private let access: KeychainItemAccess
-    private let lock = NSLock()
-    private var cachedNotes: [String: String]?
+    private let access: any SessionItemAccess
 
     public init(service: String = "io.github.rchase999.RobloxAccountManager.profile-notes") {
         access = KeychainItemAccess(service: service)
     }
 
-    #if RAM_KEYCHAIN_FIXTURE
-    init(access: KeychainItemAccess) {
+    init(access: any SessionItemAccess) {
         self.access = access
     }
-    #endif
 
     public func saveNote(_ note: String, for accountID: UUID) throws {
-        lock.lock()
-        defer { lock.unlock() }
+        let fd = try KeychainContainer.notes.acquire()
+        defer { close(fd) }
         var notes = try loadNotesLocked()
         notes[accountID.uuidString] = note
         try saveNotesLocked(notes)
     }
 
     public func readNote(for accountID: UUID) throws -> String? {
-        lock.lock()
-        defer { lock.unlock() }
+        let fd = try KeychainContainer.notes.acquire()
+        defer { close(fd) }
         return try loadNotesLocked()[accountID.uuidString]
     }
 
+    // A load holds one snapshot only for this call. Merge missing legacy notes under
+    // the same lock so another app's newer note always takes precedence.
+    public func loadNotes(for accountIDs: Set<UUID>, migrating legacy: [UUID: String]) throws -> [UUID: String] {
+        guard !accountIDs.isEmpty else { return [:] }
+        let fd = try KeychainContainer.notes.acquire()
+        defer { close(fd) }
+        var notes = try loadNotesLocked()
+        var result: [UUID: String] = [:]
+        var changed = false
+        for id in accountIDs {
+            if let saved = notes[id.uuidString] {
+                result[id] = saved
+            } else if let note = legacy[id], !note.isEmpty {
+                notes[id.uuidString] = note
+                result[id] = note
+                changed = true
+            }
+        }
+        if changed { try saveNotesLocked(notes) }
+        return result
+    }
+
     public func deleteNote(for accountID: UUID) throws {
-        lock.lock()
-        defer { lock.unlock() }
+        let fd = try KeychainContainer.notes.acquire()
+        defer { close(fd) }
         var notes = try loadNotesLocked()
         notes[accountID.uuidString] = nil
         if notes.isEmpty {
@@ -320,17 +366,14 @@ public final class KeychainProfileNoteVault: ProfileNoteVault, @unchecked Sendab
             guard status == errSecSuccess || status == errSecItemNotFound else {
                 throw ProfileNoteVaultError.unexpectedStatus(status)
             }
-            cachedNotes = [:]
         } else {
             try saveNotesLocked(notes)
         }
     }
 
     private func loadNotesLocked() throws -> [String: String] {
-        if let cachedNotes { return cachedNotes }
         let (status, data) = access.read(Self.containerAccount)
         if status == errSecItemNotFound {
-            cachedNotes = [:]
             return [:]
         }
         guard status == errSecSuccess else {
@@ -341,7 +384,6 @@ public final class KeychainProfileNoteVault: ProfileNoteVault, @unchecked Sendab
               container.version == 1 else {
             throw ProfileNoteVaultError.invalidData
         }
-        cachedNotes = container.notes
         return container.notes
     }
 
@@ -351,6 +393,5 @@ public final class KeychainProfileNoteVault: ProfileNoteVault, @unchecked Sendab
         guard status == errSecSuccess else {
             throw ProfileNoteVaultError.unexpectedStatus(status)
         }
-        cachedNotes = notes
     }
 }

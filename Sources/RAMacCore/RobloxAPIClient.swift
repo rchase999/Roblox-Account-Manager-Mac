@@ -74,6 +74,33 @@ public extension RobloxAPIProviding {
     }
 }
 
+// Use a per-task delegate so an injected session follows the same policy.
+// As in SoftwareUpdateRedirectDelegate, returning nil rejects the redirect.
+final class RobloxAPIRedirectPolicy: NSObject, URLSessionTaskDelegate {
+    static let shared = RobloxAPIRedirectPolicy()
+
+    static func allows(from original: URL?, to destination: URL?) -> Bool {
+        guard let original, let destination,
+              let host = original.host?.lowercased(),
+              host == "roblox.com" || host.hasSuffix(".roblox.com"),
+              destination.host?.lowercased() == host else { return false }
+        return [original, destination].allSatisfy {
+            $0.scheme?.lowercased() == "https" && ($0.port ?? 443) == 443
+                && $0.user == nil && $0.password == nil
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        completionHandler(Self.allows(from: task.originalRequest?.url, to: request.url) ? request : nil)
+    }
+}
+
 public struct RobloxAPIClient: Sendable {
     private let session: URLSession
     private let publicServerLimiter: PublicServerRequestLimiter
@@ -119,7 +146,7 @@ public struct RobloxAPIClient: Sendable {
         )
         request.httpShouldHandleCookies = false
         applyPublicHeaders(to: &request)
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request, delegate: RobloxAPIRedirectPolicy.shared)
         guard try httpResponse(response).statusCode == 200,
               let payload = try? decoder.decode(ClientVersion.self, from: data),
               payload.version.range(of: #"^[0-9]+(?:\.[0-9]+){3}\z"#, options: .regularExpression) != nil else {
@@ -134,11 +161,11 @@ public struct RobloxAPIClient: Sendable {
         var request = URLRequest(url: URL(string: "https://users.roblox.com/v1/users/authenticated")!)
         request.httpMethod = "GET"
         applyHeaders(cookie: cookie, to: &request)
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request, delegate: RobloxAPIRedirectPolicy.shared)
         let http = try httpResponse(response)
         guard http.statusCode == 200 else {
             if http.statusCode == 401 { throw RobloxAPIError.invalidSession }
-            throw RobloxAPIError.server(http.statusCode, serverMessage(from: data))
+            throw Self.statusError(http.statusCode)
         }
         do {
             return try decoder.decode(RobloxUser.self, from: data)
@@ -156,7 +183,7 @@ public struct RobloxAPIClient: Sendable {
             URLQueryItem(name: "isCircular", value: "false")
         ]
         guard let url = components.url,
-              let (data, response) = try? await session.data(from: url),
+              let (data, response) = try? await session.data(from: url, delegate: RobloxAPIRedirectPolicy.shared),
               let http = response as? HTTPURLResponse,
               http.statusCode == 200,
               let payload = try? decoder.decode(RobloxThumbnailResponse.self, from: data),
@@ -182,7 +209,7 @@ public struct RobloxAPIClient: Sendable {
         let data: Data
         let http: HTTPURLResponse
         do {
-            let response = try await session.data(for: request)
+            let response = try await session.data(for: request, delegate: RobloxAPIRedirectPolicy.shared)
             data = response.0
             http = try httpResponse(response.1)
             await publicServerLimiter.observe(http)
@@ -190,7 +217,7 @@ public struct RobloxAPIClient: Sendable {
             await publicServerLimiter.requestFailedBeforeResponse()
             throw error
         }
-        try checkDiscoveryStatus(http, data: data)
+        try checkDiscoveryStatus(http)
         do {
             return try decoder.decode(RobloxPublicServerPage.self, from: data)
         } catch {
@@ -210,9 +237,9 @@ public struct RobloxAPIClient: Sendable {
             "usernames": [clean],
             "excludeBannedUsers": true
         ])
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request, delegate: RobloxAPIRedirectPolicy.shared)
         let http = try httpResponse(response)
-        try checkDiscoveryStatus(http, data: data)
+        try checkDiscoveryStatus(http)
         do {
             let users = try decoder.decode(RobloxUserSearchResponse.self, from: data).data.filter {
                 $0.requestedUsername?.caseInsensitiveCompare(clean) == .orderedSame
@@ -235,9 +262,9 @@ public struct RobloxAPIClient: Sendable {
         applyPublicHeaders(to: &request)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: ["userIds": [userID]])
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request, delegate: RobloxAPIRedirectPolicy.shared)
         let http = try httpResponse(response)
-        try checkDiscoveryStatus(http, data: data)
+        try checkDiscoveryStatus(http)
         do {
             let presences = try decoder.decode(RobloxPresenceResponse.self, from: data).userPresences.filter {
                 $0.userId == userID
@@ -262,15 +289,18 @@ public struct RobloxAPIClient: Sendable {
         applyJSONBody(to: &challenge)
         applyHeaders(cookie: cookie, to: &challenge)
 
-        let (challengeData, challengeResponse) = try await session.data(for: challenge)
+        let (_, challengeResponse) = try await session.data(for: challenge, delegate: RobloxAPIRedirectPolicy.shared)
         let first = try httpResponse(challengeResponse)
-        if let ticket = first.value(forHTTPHeaderField: "rbx-authentication-ticket"), !ticket.isEmpty {
+        if (200...299).contains(first.statusCode) {
+            guard let ticket = first.value(forHTTPHeaderField: "rbx-authentication-ticket"), !ticket.isEmpty else {
+                throw RobloxAPIError.authenticationTicketUnavailable
+            }
             return ticket
         }
-        guard let csrf = first.value(forHTTPHeaderField: "x-csrf-token"), !csrf.isEmpty else {
+        guard first.statusCode == 403, let csrf = first.value(forHTTPHeaderField: "x-csrf-token"), !csrf.isEmpty else {
             if first.statusCode == 401 { throw RobloxAPIError.invalidSession }
             if first.statusCode != 403 {
-                throw RobloxAPIError.server(first.statusCode, serverMessage(from: challengeData))
+                throw Self.statusError(first.statusCode)
             }
             throw RobloxAPIError.csrfUnavailable
         }
@@ -280,11 +310,11 @@ public struct RobloxAPIClient: Sendable {
         applyJSONBody(to: &request)
         request.setValue(csrf, forHTTPHeaderField: "x-csrf-token")
         applyHeaders(cookie: cookie, to: &request)
-        let (data, response) = try await session.data(for: request)
+        let (_, response) = try await session.data(for: request, delegate: RobloxAPIRedirectPolicy.shared)
         let http = try httpResponse(response)
         guard (200...299).contains(http.statusCode) else {
             if http.statusCode == 401 { throw RobloxAPIError.invalidSession }
-            throw RobloxAPIError.server(http.statusCode, serverMessage(from: data))
+            throw Self.statusError(http.statusCode)
         }
         guard let ticket = http.value(forHTTPHeaderField: "rbx-authentication-ticket"), !ticket.isEmpty else {
             throw RobloxAPIError.authenticationTicketUnavailable
@@ -301,7 +331,7 @@ public struct RobloxAPIClient: Sendable {
         components.queryItems = [URLQueryItem(name: "privateServerLinkCode", value: linkCode)]
         var request = URLRequest(url: components.url!)
         applyHeaders(cookie: Self.normalizedCookie(from: rawCookie), to: &request)
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request, delegate: RobloxAPIRedirectPolicy.shared)
         let http = try httpResponse(response)
         guard (200...299).contains(http.statusCode), let html = String(data: data, encoding: .utf8) else {
             throw RobloxAPIError.privateServerUnavailable
@@ -342,14 +372,14 @@ public struct RobloxAPIClient: Sendable {
             return request
         }
 
-        let (challengeData, challengeResponse) = try await session.data(for: makeRequest())
+        let (challengeData, challengeResponse) = try await session.data(for: makeRequest(), delegate: RobloxAPIRedirectPolicy.shared)
         let first = try httpResponse(challengeResponse)
         let data: Data
         let response: HTTPURLResponse
         if first.statusCode == 403,
            let csrf = first.value(forHTTPHeaderField: "x-csrf-token"),
            !csrf.isEmpty {
-            let retried = try await session.data(for: makeRequest(csrf: csrf))
+            let retried = try await session.data(for: makeRequest(csrf: csrf), delegate: RobloxAPIRedirectPolicy.shared)
             data = retried.0
             response = try httpResponse(retried.1)
         } else {
@@ -366,7 +396,7 @@ public struct RobloxAPIClient: Sendable {
                 let retry = response.value(forHTTPHeaderField: "retry-after").flatMap(Int.init)
                 throw RobloxAPIError.rateLimited(retry)
             }
-            throw RobloxAPIError.server(response.statusCode, serverMessage(from: data))
+            throw Self.statusError(response.statusCode)
         }
 
         guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -404,24 +434,20 @@ public struct RobloxAPIClient: Sendable {
         return response
     }
 
-    private func checkDiscoveryStatus(_ response: HTTPURLResponse, data: Data) throws {
+    private func checkDiscoveryStatus(_ response: HTTPURLResponse) throws {
         guard (200...299).contains(response.statusCode) else {
             if response.statusCode == 429 {
                 let retry = response.value(forHTTPHeaderField: "retry-after").flatMap(Int.init)
                     ?? response.value(forHTTPHeaderField: "x-ratelimit-reset").flatMap(Int.init)
                 throw RobloxAPIError.rateLimited(retry)
             }
-            throw RobloxAPIError.server(response.statusCode, serverMessage(from: data))
+            throw Self.statusError(response.statusCode)
         }
     }
 
-    private func serverMessage(from data: Data) -> String {
-        guard
-            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-            let errors = object["errors"] as? [[String: Any]],
-            let message = errors.first?["message"] as? String
-        else { return "Request failed" }
-        return message
+    // Error bodies can echo private request values. Show only a local status description.
+    private static func statusError(_ code: Int) -> RobloxAPIError {
+        .server(code, HTTPURLResponse.localizedString(forStatusCode: code))
     }
 
     private static func int64Value(_ value: Any?) -> Int64? {

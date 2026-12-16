@@ -164,6 +164,10 @@ private struct ProfileImportPreview: View {
             Text("\(new) new  ·  \(matching) matching  ·  \(conflicting) conflicting")
                 .fontWeight(.medium)
             Text("Source contains \(preview.groupCount) groups, \(preview.experienceCount) games and \(preview.launchSetCount) Launch Sets.")
+            if preview.launchSetCount > 0 {
+                Text("Imported Launch Sets use the accounts in the backup. Matching local group names won’t add accounts.")
+                    .foregroundStyle(.secondary)
+            }
             Text("Community keeps existing Launch Sets and saved servers. New profiles will need sign-in.")
                 .foregroundStyle(.secondary)
             if conflicting > 0 {

@@ -58,6 +58,7 @@ public struct MetadataArchiveService: Sendable {
         let safeAccounts = accounts.map { account -> ManagedAccount in
             var safe = account
             safe.notes = ""
+            safe.savedPlaceID = RobloxGameReference.placeID(from: account.savedPlaceID).map(String.init) ?? ""
             safe.savedServer = includePrivateLinks ? RobloxServerSelection.savedValue(safe.savedServer).persistedValue : ""
             return safe
         }
@@ -85,7 +86,7 @@ public struct MetadataArchiveService: Sendable {
         includePrivateLinks: Bool = false
     ) throws -> MetadataImportResult {
         var archive = try decodeArchive(data)
-        _ = archive.prepareForImport(allowPrivateLinks: includePrivateLinks)
+        _ = try archive.prepareForImport(allowPrivateLinks: includePrivateLinks)
         return importData(archive, existing: MetadataArchive(
             accounts: existingAccounts,
             groups: existingGroups,

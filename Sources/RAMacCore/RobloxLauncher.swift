@@ -264,6 +264,7 @@ private struct CommandFailure: LocalizedError {
 private struct ParallelProcessRecord: Codable {
     let processIdentifier: Int32
     let applicationPath: String
+    let startedAtMicroseconds: UInt64?
 }
 
 private struct UnmodifiedCopyManifest: Codable {
@@ -371,6 +372,7 @@ public actor ParallelRobloxLauncher {
         try prepareLaunchSettings(settings, for: accountID)
         let applicationURL: URL
         let openedProcessIdentifier: Int32
+        var existingOfficialPIDs = Set<Int32>()
         switch mode {
         case .unmodifiedParallel:
             applicationURL = try prepareUnmodifiedCopy(for: accountID)
@@ -382,6 +384,7 @@ public actor ParallelRobloxLauncher {
             )
         case .official:
             applicationURL = Self.officialApplicationURL
+            existingOfficialPIDs = Set(try checkedRunningProcessTable().keys)
             openedProcessIdentifier = try await Self.open(
                 url,
                 with: applicationURL,
@@ -400,28 +403,34 @@ public actor ParallelRobloxLauncher {
             )
         }
 
-        let processIdentifier: Int32
+        guard let start = Self.processStart(openedProcessIdentifier) else {
+            throw RobloxLaunchError.openFailed
+        }
+        let record = ParallelProcessRecord(
+            processIdentifier: openedProcessIdentifier,
+            applicationPath: applicationURL.standardizedFileURL.path,
+            startedAtMicroseconds: start
+        )
         if mode == .official {
-            processIdentifier = try await Self.confirmStartedLaunch {
-                try await self.resolveOfficialProcessIdentifier(openedProcessIdentifier, excluding: accountID)
+            // A pre-existing Player can belong to an unrelated session. Do not
+            // adopt it or guess another PID if the original client disappears.
+            guard Self.canTrackOfficialLaunch(
+                pid: record.processIdentifier,
+                previousPIDs: existingOfficialPIDs,
+                startedAt: record.startedAtMicroseconds
+            ) else { throw RobloxLaunchError.officialParallelUnavailable }
+            try await Self.confirmStartedLaunch { [record] in
+                try await self.confirmOfficialProcess(record)
             }
-        } else {
-            processIdentifier = openedProcessIdentifier
         }
         try fileManager.createDirectory(
             at: accountRootURL(for: accountID),
             withIntermediateDirectories: true
         )
-        try writeProcessRecord(
-            ParallelProcessRecord(
-                processIdentifier: processIdentifier,
-                applicationPath: applicationURL.standardizedFileURL.path
-            ),
-            for: accountID
-        )
+        try writeProcessRecord(record, for: accountID)
         return ParallelRobloxInstance(
             accountID: accountID,
-            processIdentifier: processIdentifier,
+            processIdentifier: record.processIdentifier,
             applicationURL: applicationURL
         )
     }
@@ -468,116 +477,74 @@ public actor ParallelRobloxLauncher {
 
     public func stop(accountIDs: [UUID]) async -> Set<UUID> {
         let requested = Set(accountIDs)
-        guard !requested.isEmpty else { return [] }
+        guard !requested.isEmpty, let before = try? checkedRunningProcessTable() else { return [] }
 
         let officialPath = Self.officialApplicationURL.standardizedFileURL.path
-        var officialAccountIDs = Set<UUID>()
-        var mainProcessByAccount: [UUID: (processIdentifier: Int32, executablePath: String)] = [:]
+        var targets = [UUID: ParallelProcessRecord]()
         var helperPathsByAccount: [UUID: Set<String>] = [:]
-
         for accountID in requested {
-            _ = isRunning(accountID: accountID)
-            if readProcessRecord(for: accountID)?.applicationPath == officialPath {
-                officialAccountIDs.insert(accountID)
-                continue
+            // A managed handoff may have happened since the last poll. Only
+            // accept a unique successor verified by the normal code hash check.
+            guard isRunning(accountID: accountID, processes: before),
+                  let record = validProcessRecord(for: accountID),
+                  recordedProcessIsRunning(record) else { continue }
+            targets[accountID] = record
+            if record.applicationPath != officialPath {
+                helperPathsByAccount[accountID] = managedHelperExecutablePaths(for: accountID)
             }
-            if let record = validProcessRecord(for: accountID) {
-                mainProcessByAccount[accountID] = (
-                    record.processIdentifier,
-                    canonicalPath(
-                        URL(fileURLWithPath: record.applicationPath, isDirectory: true)
-                            .appendingPathComponent("Contents/MacOS/RobloxPlayer")
-                            .path
-                    )
-                )
-            } else {
-                try? fileManager.removeItem(at: processRecordURL(for: accountID))
-            }
-            helperPathsByAccount[accountID] = managedHelperExecutablePaths(for: accountID)
         }
 
-        let officialStopped: Bool
-        if officialAccountIDs.isEmpty {
-            officialStopped = true
-        } else {
-            officialStopped = await stopOfficialApplications()
-        }
-        let managedPaths = Set(mainProcessByAccount.values.map(\.executablePath))
-            .union(helperPathsByAccount.values.flatMap { $0 })
-
-        for attempt in 0..<6 where !managedPaths.isEmpty {
-            var matching = Set(
-                runningProcessTable()
-                    .filter { managedPaths.contains($0.value) }
-                    .keys
-            )
-            for process in mainProcessByAccount.values
-            where executablePath(for: process.processIdentifier) == process.executablePath {
-                matching.insert(process.processIdentifier)
-            }
-            if matching.isEmpty { break }
-            let signal = attempt < 2 ? SIGTERM : SIGKILL
-            for processIdentifier in matching {
-                _ = kill(processIdentifier, signal)
+        // Never terminate a Player just because it shares another account's
+        // application path. Recheck the exact process before each signal.
+        for attempt in 0..<6 {
+            let running = targets.values.filter(recordedProcessIsRunning)
+            if running.isEmpty || Task.isCancelled { break }
+            for record in running {
+                if record.applicationPath == officialPath {
+                    await Self.stopOfficialProcess(record, force: attempt >= 2)
+                } else if recordedProcessIsRunning(record) {
+                    _ = kill(record.processIdentifier, attempt < 2 ? SIGTERM : SIGKILL)
+                }
             }
             try? await Task.sleep(nanoseconds: attempt < 2 ? 250_000_000 : 100_000_000)
         }
-
-        let remainingProcesses = runningProcessTable()
-        let remainingPaths = Set(remainingProcesses.values)
-        var stopped = officialStopped ? officialAccountIDs : []
-        for accountID in requested.subtracting(officialAccountIDs) {
-            let mainStopped = mainProcessByAccount[accountID].map {
-                !remainingPaths.contains($0.executablePath)
-            } ?? true
-            let helpersStopped = helperPathsByAccount[accountID, default: []].isDisjoint(with: remainingPaths)
-            if mainStopped && helpersStopped {
-                stopped.insert(accountID)
-                try? fileManager.removeItem(at: processRecordURL(for: accountID))
-            }
+        let helperPaths = Set(helperPathsByAccount.values.flatMap { $0 })
+        if !helperPaths.isEmpty && !Task.isCancelled {
+            await stopManagedHelpers(matching: helperPaths)
         }
-        if officialStopped {
-            for accountID in officialAccountIDs {
-                try? fileManager.removeItem(at: processRecordURL(for: accountID))
+        guard let remaining = try? checkedRunningProcessTable() else { return [] }
+        let remainingPaths = Set(remaining.values)
+        var stopped = Set<UUID>()
+        for (accountID, record) in targets {
+            guard !recordedProcessIsRunning(record),
+                  helperPathsByAccount[accountID, default: []].isDisjoint(with: remainingPaths)
+            else { continue }
+            if record.applicationPath != officialPath {
+                let executable = canonicalPath(URL(fileURLWithPath: record.applicationPath)
+                    .appendingPathComponent("Contents/MacOS/RobloxPlayer").path)
+                // Leave the record for revalidation if a new process appeared
+                // during shutdown. Do not signal or claim it as stopped.
+                if remaining.contains(where: { pid, path in
+                    path == executable && (pid == record.processIdentifier || before[pid] != path)
+                }) { continue }
+            }
+            stopped.insert(accountID)
+            if let latest = validProcessRecord(for: accountID),
+               latest.processIdentifier == record.processIdentifier,
+               latest.startedAtMicroseconds == record.startedAtMicroseconds {
+                removeProcessRecord(for: accountID)
             }
         }
         return stopped
     }
 
-    private func stopOfficialApplications() async -> Bool {
-        let paths = Set([
-            Self.officialApplicationURL.standardizedFileURL.path,
-            Self.officialApplicationURL
-                .appendingPathComponent("Contents/MacOS/RobloxMenuBar.app", isDirectory: true)
-                .standardizedFileURL.path
-        ])
-
-        for _ in 0..<4 {
-            let applications = await MainActor.run {
-                NSWorkspace.shared.runningApplications.filter { application in
-                    guard let path = application.bundleURL?.standardizedFileURL.path else { return false }
-                    return paths.contains(path)
-                }
-            }
-            if applications.isEmpty { return true }
-            await MainActor.run {
-                for application in applications { _ = application.terminate() }
-            }
-            try? await Task.sleep(nanoseconds: 500_000_000)
-            await MainActor.run {
-                for application in applications where !application.isTerminated {
-                    _ = application.forceTerminate()
-                }
-            }
-            try? await Task.sleep(nanoseconds: 500_000_000)
-        }
-
-        return await MainActor.run {
-            !NSWorkspace.shared.runningApplications.contains { application in
-                guard let path = application.bundleURL?.standardizedFileURL.path else { return false }
-                return paths.contains(path)
-            }
-        }
+    @MainActor
+    private static func stopOfficialProcess(_ record: ParallelProcessRecord, force: Bool) {
+        guard let app = NSRunningApplication(processIdentifier: record.processIdentifier),
+              app.bundleURL?.standardizedFileURL.path == officialApplicationURL.standardizedFileURL.path,
+              let start = record.startedAtMicroseconds,
+              processStart(record.processIdentifier) == start else { return }
+        if force { _ = app.forceTerminate() } else { _ = app.terminate() }
     }
 
     public func removeStaleCopies() async {
@@ -589,7 +556,7 @@ public actor ParallelRobloxLauncher {
         for directory in directories {
             guard let accountID = UUID(uuidString: directory.lastPathComponent) else { continue }
             if !isRunning(accountID: accountID) {
-                try? fileManager.removeItem(at: processRecordURL(for: accountID))
+                removeProcessRecord(for: accountID)
             }
         }
     }
@@ -605,29 +572,50 @@ public actor ParallelRobloxLauncher {
         if record.applicationPath != Self.officialApplicationURL.standardizedFileURL.path {
             let appURL = URL(fileURLWithPath: record.applicationPath, isDirectory: true)
             let executable = canonicalPath(appURL.appendingPathComponent("Contents/MacOS/RobloxPlayer").path)
-            if let hash = try? codeDirectoryHash(at: appURL),
-               let replacement = (processes ?? runningProcessTable()).filter({ $0.value == executable })
-                .map(\.key).first(where: { liveCodeDirectoryHash(for: $0) == hash.lowercased() }) {
-                try? writeProcessRecord(ParallelProcessRecord(processIdentifier: replacement, applicationPath: record.applicationPath), for: accountID)
+            let matching = (processes ?? runningProcessTable()).filter { $0.value == executable }
+            if matching.count == 1, let replacement = matching.keys.first,
+               replacement != record.processIdentifier, let start = Self.processStart(replacement),
+               let hash = try? codeDirectoryHash(at: appURL),
+               liveCodeDirectoryHash(for: replacement) == hash.lowercased() {
+                try? writeProcessRecord(ParallelProcessRecord(
+                    processIdentifier: replacement, applicationPath: record.applicationPath,
+                    startedAtMicroseconds: start
+                ), for: accountID)
                 return true
             }
         }
-        try? fileManager.removeItem(at: processRecordURL(for: accountID))
+        removeProcessRecord(for: accountID)
         return false
     }
 
     private func validProcessRecord(for accountID: UUID) -> ParallelProcessRecord? {
-        guard let record = readProcessRecord(for: accountID) else { return nil }
+        guard (try? rejectSymbolicLinksInManagedPath(through: processRecordURL(for: accountID))) != nil,
+              let record = readProcessRecord(for: accountID), record.processIdentifier > 0 else { return nil }
         let officialPath = Self.officialApplicationURL.standardizedFileURL.path
         let managedPath = copyURL(for: accountID).standardizedFileURL.path
         let unmodifiedPath = unmodifiedCopyURL(for: accountID).standardizedFileURL.path
         guard record.applicationPath == officialPath
             || record.applicationPath == managedPath
             || record.applicationPath == unmodifiedPath else {
-            try? fileManager.removeItem(at: processRecordURL(for: accountID))
+            removeProcessRecord(for: accountID)
             return nil
         }
+        if record.applicationPath != officialPath {
+            let executable = URL(fileURLWithPath: record.applicationPath)
+                .appendingPathComponent("Contents/MacOS/RobloxPlayer")
+            guard (try? rejectSymbolicLinksInManagedPath(through: executable)) != nil else { return nil }
+        }
         return record
+    }
+
+    // Darwin libproc.h and sys/proc_info.h define PROC_PIDTBSDINFO
+    // and the process start time. Check the UID and protect against PID reuse.
+    private static func processStart(_ pid: Int32) -> UInt64? {
+        var info = proc_bsdinfo()
+        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+        guard pid > 0, proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size,
+              info.pbi_uid == geteuid() else { return nil }
+        return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
     }
 
     private func recordedProcessIsRunning(_ record: ParallelProcessRecord) -> Bool {
@@ -635,7 +623,12 @@ public actor ParallelRobloxLauncher {
             .appendingPathComponent("Contents/MacOS/RobloxPlayer")
             .path
         let canonicalExecutable = canonicalPath(expectedExecutable)
-        return executablePath(for: record.processIdentifier) == canonicalExecutable
+        guard executablePath(for: record.processIdentifier) == canonicalExecutable,
+              let actualStart = Self.processStart(record.processIdentifier) else { return false }
+        if let start = record.startedAtMicroseconds { return start == actualStart }
+        // Older managed copies have a per-account path. Legacy official
+        // records lack an identity that distinguishes shared Players.
+        return record.applicationPath != Self.officialApplicationURL.standardizedFileURL.path
     }
 
     private func executablePath(for processIdentifier: Int32) -> String? {
@@ -669,61 +662,16 @@ public actor ParallelRobloxLauncher {
         URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
     }
 
-    private func recordedProcessIdentifiers(excluding accountID: UUID) async -> Set<Int32> {
-        guard let directories = try? fileManager.contentsOfDirectory(
-            at: instancesRoot,
-            includingPropertiesForKeys: nil,
-            options: [.skipsHiddenFiles]
-        ) else { return [] }
-        var result = Set<Int32>()
-        for directory in directories {
-            guard let otherID = UUID(uuidString: directory.lastPathComponent),
-                  otherID != accountID,
-                  let record = validProcessRecord(for: otherID),
-                  recordedProcessIsRunning(record) else { continue }
-            result.insert(record.processIdentifier)
-        }
-        return result
+    static func canTrackOfficialLaunch(pid: Int32, previousPIDs: Set<Int32>, startedAt: UInt64?) -> Bool {
+        pid > 0 && !previousPIDs.contains(pid) && startedAt != nil
     }
 
-    private func resolveOfficialProcessIdentifier(
-        _ openedProcessIdentifier: Int32,
-        excluding accountID: UUID
-    ) async throws -> Int32 {
-        let officialPath = Self.officialApplicationURL.standardizedFileURL.path
-        let recorded = await recordedProcessIdentifiers(excluding: accountID)
+    private func confirmOfficialProcess(_ record: ParallelProcessRecord) async throws {
         try await Task.sleep(nanoseconds: 1_000_000_000)
-        var stableProcessIdentifier: Int32?
-        var stableSamples = 0
-
-        for _ in 0..<35 {
-            let candidates = await MainActor.run {
-                NSWorkspace.shared.runningApplications.filter { application in
-                    !application.isTerminated
-                        && application.bundleURL?.standardizedFileURL.path == officialPath
-                }
-            }
-            let candidate = candidates.first(where: {
-                $0.processIdentifier == openedProcessIdentifier && !recorded.contains($0.processIdentifier)
-            }) ?? candidates
-                .filter({ !recorded.contains($0.processIdentifier) })
-                .max(by: { ($0.launchDate ?? .distantPast) < ($1.launchDate ?? .distantPast) })
-
-            if let candidate {
-                if stableProcessIdentifier == candidate.processIdentifier {
-                    stableSamples += 1
-                } else {
-                    stableProcessIdentifier = candidate.processIdentifier
-                    stableSamples = 1
-                }
-                if stableSamples >= 10 { return candidate.processIdentifier }
-            } else {
-                stableProcessIdentifier = nil
-                stableSamples = 0
-            }
+        for _ in 0..<10 {
+            guard recordedProcessIsRunning(record) else { throw RobloxLaunchError.officialParallelUnavailable }
             try await Task.sleep(nanoseconds: 200_000_000)
         }
-        throw RobloxLaunchError.officialParallelUnavailable
     }
 
     private func prepareCopy(for accountID: UUID) throws -> URL {
@@ -909,9 +857,8 @@ public actor ParallelRobloxLauncher {
                 )
             }
         } catch {
-            for candidate in runningProcessTable() where candidate.value == expectedExecutablePath
-                && !existingProcessIdentifiers.contains(candidate.key) {
-                _ = kill(candidate.key, SIGTERM)
+            if process.isRunning, executablePath(for: processIdentifier) == expectedExecutablePath {
+                process.terminate()
             }
             await stopManagedHelpers(matching: managedHelperExecutablePaths(for: accountID))
             if let launchError = error as? RobloxLaunchError { throw launchError }
@@ -931,7 +878,9 @@ public actor ParallelRobloxLauncher {
     // Once macOS starts the client, finish its handshake and identify the process
     // even if a selection change cancels the retry. An independent task keeps
     // polling delays intact and prevents cancellation from triggering cleanup.
-    static func confirmStartedLaunch(_ confirm: @escaping @Sendable () async throws -> Int32) async throws -> Int32 {
+    static func confirmStartedLaunch<Result: Sendable>(
+        _ confirm: @escaping @Sendable () async throws -> Result
+    ) async throws -> Result {
         try await Task { try await confirm() }.value
     }
 
@@ -1328,7 +1277,12 @@ public actor ParallelRobloxLauncher {
         accountRootURL(for: accountID).appendingPathComponent("Process.json")
     }
 
+    private func removeProcessRecord(for accountID: UUID) {
+        try? removeOwnedItem(processRecordURL(for: accountID))
+    }
+
     private func writeProcessRecord(_ record: ParallelProcessRecord, for accountID: UUID) throws {
+        try rejectSymbolicLinksInManagedPath(through: processRecordURL(for: accountID))
         try JSONEncoder().encode(record).write(to: processRecordURL(for: accountID), options: .atomic)
     }
 
@@ -1477,10 +1431,12 @@ public actor ParallelRobloxLauncher {
             copyURL(for: accountID),
             unmodifiedCopyURL(for: accountID)
         ].flatMap { applicationURL in
-            ["RobloxMenuBar", "RobloxPlayerInstaller"].map { name in
-                canonicalPath(applicationURL.appendingPathComponent(
+            ["RobloxMenuBar", "RobloxPlayerInstaller"].compactMap { name -> String? in
+                let executable = applicationURL.appendingPathComponent(
                     "Contents/MacOS/\(name).app/Contents/MacOS/\(name)"
-                ).path)
+                )
+                guard (try? rejectSymbolicLinksInManagedPath(through: executable)) != nil else { return nil }
+                return canonicalPath(executable.path)
             }
         })
     }

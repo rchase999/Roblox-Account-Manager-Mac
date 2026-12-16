@@ -61,28 +61,81 @@ final class ImportVaultTests: XCTestCase {
         XCTAssertEqual(storage.deniedLegacyReads, 1)
     }
 
+    func testStartupReadsOneScopedNoteSnapshotAndMigratesMissingNotesOnce() throws {
+        let storage = FixtureStorage()
+        let vault: any ProfileNoteVault = KeychainProfileNoteVault(access: storage)
+        let ids = (0..<1000).map { _ in UUID() }
+        let unrelated = UUID()
+        try vault.saveNote("existing", for: ids[0])
+        try vault.saveNote("unrelated", for: unrelated)
+        let reads = storage.noteReads
+        let writes = storage.noteWrites
+        let legacy = [ids[0]: "older", ids[1]: "new", ids[2]: "other", UUID(): "out of scope"]
+        let notes = try vault.loadNotes(for: Set(ids), migrating: legacy)
+        XCTAssertEqual(notes, [ids[0]: "existing", ids[1]: "new", ids[2]: "other"])
+        XCTAssertEqual(storage.noteReads, reads + 1)
+        XCTAssertEqual(storage.noteWrites, writes + 1)
+        XCTAssertEqual(try vault.readNote(for: unrelated), "unrelated")
+        XCTAssertEqual(try vault.readNote(for: ids[1]), "new")
+        let other = KeychainProfileNoteVault(access: storage)
+        try other.saveNote("edited", for: ids[0])
+        XCTAssertEqual(try vault.loadNotes(for: [ids[0]], migrating: [:]), [ids[0]: "edited"])
+    }
+
+    func testConcurrentNoteEditsPreserveOtherNotesAndNeverReviveDeletedNotes() throws {
+        let storage = FixtureStorage()
+        let first = KeychainProfileNoteVault(access: storage)
+        let second = KeychainProfileNoteVault(access: storage)
+        let removedID = UUID()
+        let editedID = UUID()
+        try first.saveNote("deleted", for: removedID)
+        try first.saveNote("before", for: editedID)
+        try second.deleteNote(for: removedID)
+        try second.saveNote("after", for: editedID)
+
+        let ids = (0..<12).map { _ in UUID() }
+        DispatchQueue.concurrentPerform(iterations: ids.count) { index in
+            let writer = index.isMultiple(of: 2) ? first : second
+            do {
+                try writer.saveNote("fixture", for: ids[index])
+            } catch {
+                XCTFail("Concurrent note save failed")
+            }
+        }
+        let reader = KeychainProfileNoteVault(access: storage)
+        XCTAssertNil(try reader.readNote(for: removedID))
+        XCTAssertEqual(try reader.readNote(for: editedID), "after")
+        for id in ids {
+            XCTAssertEqual(try reader.readNote(for: id), "fixture")
+        }
+    }
+
     /// Simulates item-level Keychain atomicity while two clients share one backing item.
     private final class FixtureStorage: SessionItemAccess, @unchecked Sendable {
         private let lock = NSLock()
-        private var sessions: Data?
+        private var items: [String: Data] = [:]
         private(set) var deniedLegacyReads = 0
+        private(set) var noteReads = 0
+        private(set) var noteWrites = 0
 
         func read(_ account: String) -> (status: OSStatus, data: Data?) {
             lock.lock()
             defer { lock.unlock() }
+            if account == "notes-v1" { noteReads += 1 }
             if account == "sessions-v1" {
                 deniedLegacyReads += 1
                 return (errSecInteractionNotAllowed, nil)
             }
-            guard account == "sessions-v2", let sessions else { return (errSecItemNotFound, nil) }
-            return (errSecSuccess, sessions)
+            guard let value = items[account] else { return (errSecItemNotFound, nil) }
+            return (errSecSuccess, value)
         }
 
         func write(_ data: Data, account: String) -> OSStatus {
             lock.lock()
             defer { lock.unlock() }
-            guard account == "sessions-v2" else { return errSecParam }
-            sessions = data
+            guard account == "sessions-v2" || account == "notes-v1" else { return errSecParam }
+            if account == "notes-v1" { noteWrites += 1 }
+            items[account] = data
             return errSecSuccess
         }
 

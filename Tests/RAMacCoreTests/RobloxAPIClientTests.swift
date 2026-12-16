@@ -187,6 +187,53 @@ final class RobloxAPIClientTests: XCTestCase {
         XCTAssertEqual(user, RobloxUser(id: 42, name: "builder", displayName: "Builder"))
     }
 
+    func testAPIRedirectsRequireTheOriginalRobloxHTTPSOrigin() {
+        let source = URL(string: "https://users.roblox.com/start")
+        XCTAssertTrue(RobloxAPIRedirectPolicy.allows(from: source, to: URL(string: "https://USERS.roblox.com:443/path")))
+        for destination in [
+            "http://users.roblox.com/path", "https://users.roblox.com:444/path",
+            "https://users.roblox.com.invalid/path", "https://roblox.com/path",
+            "https://friends.roblox.com/path", "https://user@users.roblox.com/path"
+        ] {
+            XCTAssertFalse(RobloxAPIRedirectPolicy.allows(from: source, to: URL(string: destination)))
+        }
+        XCTAssertFalse(RobloxAPIRedirectPolicy.allows(from: nil, to: source))
+        XCTAssertFalse(RobloxAPIRedirectPolicy.allows(from: source, to: nil))
+    }
+
+    func testTicketRequiresSuccessfulResponseAndOnlyRetriesAForbiddenChallenge() async throws {
+        for status in [200, 302, 401, 500] {
+            var calls = 0
+            let client = makeClient { request in
+                calls += 1
+                var headers = ["x-csrf-token": "fixture"]
+                if status != 200 { headers["rbx-authentication-ticket"] = "ignored" }
+                return Self.response(request: request, status: status, headers: headers)
+            }
+            do {
+                _ = try await client.authenticationTicket(cookie: "fixture")
+                XCTFail("Expected the unexpected response to be rejected")
+            } catch let error as RobloxAPIError {
+                if status == 200 { XCTAssertEqual(error, .authenticationTicketUnavailable) }
+                if status == 401 { XCTAssertEqual(error, .invalidSession) }
+            }
+            XCTAssertEqual(calls, 1)
+        }
+    }
+
+    func testAPIErrorDoesNotDisplayResponseBody() async throws {
+        let client = makeClient { request in
+            Self.response(request: request, status: 500, body: #"{"errors":[{"message":"fixture-private-value"}]}"#)
+        }
+        do {
+            _ = try await client.authenticatedUser(cookie: "fixture")
+            XCTFail("Expected status error")
+        } catch let error as RobloxAPIError {
+            XCTAssertTrue(error.localizedDescription.contains("500"))
+            XCTAssertFalse(error.localizedDescription.contains("fixture-private-value"))
+        }
+    }
+
     func testAuthenticationTicketCompletesCSRFChallenge() async throws {
         var call = 0
         let client = makeClient { request in

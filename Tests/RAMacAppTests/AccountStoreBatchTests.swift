@@ -627,8 +627,35 @@ final class AccountStoreBatchTests: XCTestCase {
         let batchStopRequestCount = await fixture.launcher.batchStopRequestCount()
         XCTAssertTrue(fixture.store.runningAccountIDs.isEmpty)
         XCTAssertEqual(batchStopRequestCount, 1)
-        XCTAssertEqual(fixture.store.launchStatus, "Stopped all Roblox clients")
-        XCTAssertEqual(fixture.store.batchStatus, "All Roblox clients stopped")
+        XCTAssertEqual(fixture.store.launchStatus, "Stopped all managed Roblox clients")
+        XCTAssertEqual(fixture.store.batchStatus, "All managed Roblox clients stopped")
+    }
+
+    func testStopAllDoesNotClaimSuccessWhenAClientCannotBeVerified() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let account = fixture.accounts[0]
+        await fixture.store.launchApp(account: account)
+        await fixture.launcher.setStopResult(unconfirmed: [account.id], stillRunning: [])
+        await fixture.store.stopAll()
+
+        XCTAssertTrue(fixture.store.runningAccountIDs.isEmpty)
+        XCTAssertEqual(fixture.store.launchStatus, "Could not confirm that all managed Roblox clients stopped")
+        XCTAssertEqual(fixture.store.batchStatus, "Could not confirm shutdown for 1 managed client")
+        XCTAssertEqual(fixture.store.notice?.title, fixture.store.launchStatus)
+    }
+
+    func testStopAllCountsDistinctUnverifiedAndStillRunningClients() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        fixture.store.toggleBatchGroup("Wave")
+        await fixture.store.launchBatch(placeText: "12345", serverText: "")
+        let ids = fixture.accounts.map(\.id)
+        await fixture.launcher.setStopResult(unconfirmed: [ids[0], ids[1]], stillRunning: [ids[1], ids[2]])
+        await fixture.store.stopAll()
+
+        XCTAssertEqual(fixture.store.runningAccountIDs, [ids[1], ids[2]])
+        XCTAssertEqual(fixture.store.batchStatus, "Could not confirm shutdown for 3 managed clients")
     }
 
     func testPublicServerPagesAreCachedToProtectRobloxRateLimit() async throws {
@@ -2725,11 +2752,19 @@ actor BatchMockLauncher: ParallelRobloxLaunching {
         return true
     }
 
+    private var unconfirmedStops: Set<UUID> = []
+    private var stillRunningAfterStop: Set<UUID> = []
+
+    func setStopResult(unconfirmed: Set<UUID>, stillRunning: Set<UUID>) {
+        unconfirmedStops = unconfirmed
+        stillRunningAfterStop = stillRunning
+    }
+
     func stop(accountIDs: [UUID]) async -> Set<UUID> {
         batchStopRequests.append(accountIDs)
-        let stopped = running.intersection(accountIDs)
-        running.subtract(stopped)
-        return stopped
+        let requested = running.intersection(accountIDs)
+        running.subtract(requested.subtracting(stillRunningAfterStop))
+        return requested.subtracting(unconfirmedStops)
     }
 
     func removeStaleCopies() async {}

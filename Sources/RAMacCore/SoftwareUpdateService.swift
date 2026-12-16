@@ -272,12 +272,9 @@ public final class GitHubSoftwareUpdateService: NSObject, @unchecked Sendable {
                 URLQueryItem(name: "page", value: String(page))
             ]
             guard let url = components.url else { throw SoftwareUpdateError.invalidRelease }
-            let (data, response) = try await session.data(for: releaseRequest(url: url))
-            guard let http = response as? HTTPURLResponse,
-                  http.statusCode == 200,
-                  data.count <= Self.maximumReleaseHistoryPageSize else {
-                throw SoftwareUpdateError.downloadFailed
-            }
+            let data = try await readResponse(
+                releaseRequest(url: url), limit: Self.maximumReleaseHistoryPageSize
+            )
 
             let pagePayloads: [GitHubReleasePayload]
             do { pagePayloads = try JSONDecoder().decode([GitHubReleasePayload].self, from: data) }
@@ -471,13 +468,27 @@ public final class GitHubSoftwareUpdateService: NSObject, @unchecked Sendable {
         var request = URLRequest(url: asset.downloadURL)
         request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await session.data(for: request)
+        let data = try await readResponse(request, limit: asset.byteCount)
+        guard data.count == asset.byteCount else { throw SoftwareUpdateError.downloadFailed }
+        return data
+    }
+
+    // Foundation URLSession.bytes(for:delegate:) lets us enforce a limit even
+    // when a response is compressed, chunked or missing a Content-Length.
+    private func readResponse(_ request: URLRequest, limit: Int) async throws -> Data {
+        let (bytes, response) = try await session.bytes(for: request)
+        defer { bytes.task.cancel() }
         guard let http = response as? HTTPURLResponse,
               http.statusCode == 200,
-              data.count == asset.byteCount,
-              data.count <= maximumSize else {
+              http.expectedContentLength <= Int64(limit) else {
             throw SoftwareUpdateError.downloadFailed
         }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < limit else { throw SoftwareUpdateError.downloadFailed }
+            data.append(byte)
+        }
+        try Task.checkCancellation()
         return data
     }
 

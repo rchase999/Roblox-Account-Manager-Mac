@@ -81,7 +81,7 @@ struct DiagnosticsView: View {
         panel.allowedContentTypes = [.json]
         panel.nameFieldStringValue = suggestedName
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        try data.write(to: url, options: [.atomic, .completeFileProtection])
+        try PrivateMetadataFile.export(data, to: url)
     }
 
     private func symbol(_ status: DiagnosticCheckStatus) -> String {

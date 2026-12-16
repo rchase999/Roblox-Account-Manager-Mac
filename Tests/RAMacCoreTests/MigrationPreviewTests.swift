@@ -14,6 +14,44 @@ final class MigrationPreviewTests: XCTestCase {
         return url
     }
 
+    func testImportedLaunchSetGroupsResolveOnlyToSourceMembers() throws {
+        let unrelated = ManagedAccount(userID: 1, username: "local", displayName: "Local", groups: ["Team"])
+        let matching = ManagedAccount(userID: 2, username: "matching", displayName: "Match")
+        var incoming = matching
+        incoming.id = UUID()
+        incoming.groups = ["team"]
+        let added = ManagedAccount(userID: 3, username: "new", displayName: "New", groups: ["Team"])
+        let imported = LaunchSet(name: "Imported", accountIDs: [added.id], groupNames: ["TEAM"], placeID: 1)
+        let local = LaunchSet(name: "Local", groupNames: ["Team"], placeID: 1)
+        let original = MetadataArchive(accounts: [unrelated, matching], groups: [], experiences: [], launchSets: [local])
+        let source = MetadataArchive(accounts: [incoming, added], groups: [], experiences: [], launchSets: [imported])
+        let preview = try MigrationPreview(source: .data(JSONEncoder().encode(source)), existing: original)
+        let result = try preview.result()
+        let mapped = try XCTUnwrap(result.launchSets.first { $0.id == imported.id })
+        let newID = try XCTUnwrap(result.accounts.first { $0.userID == 3 }?.id)
+        XCTAssertEqual(Set(mapped.accountIDs), [matching.id, newID])
+        XCTAssertTrue(mapped.groupNames.isEmpty)
+        XCTAssertEqual(result.launchSets.first { $0.id == local.id }, local)
+    }
+
+    func testGameFieldDropsPrivateLinksDuringPreviewAndExport() throws {
+        let accounts = [link, "https://www.roblox.com/share?code=synthetic&type=Server", "123"].enumerated().map {
+            ManagedAccount(userID: Int64($0.offset + 1), username: "user", displayName: "Test", savedPlaceID: $0.element)
+        }
+        let archive = MetadataArchive(accounts: accounts, groups: [], experiences: [], launchSets: [])
+        let preview = try MigrationPreview(source: .data(JSONEncoder().encode(archive)), existing: empty)
+        XCTAssertEqual(preview.unsupportedServerCount, 2)
+        XCTAssertEqual(try preview.result().accounts.map(\.savedPlaceID), ["1", "", "123"])
+        for consent in [false, true] {
+            let exported = try MetadataArchiveService().exportData(
+                accounts: accounts, groups: [], experiences: [], launchSets: [], includePrivateLinks: consent
+            )
+            XCTAssertFalse(String(decoding: exported, as: UTF8.self).contains("synthetic"))
+            XCTAssertEqual(try JSONDecoder().decode(MetadataArchive.self, from: exported).accounts.map(\.savedPlaceID),
+                           ["1", "", "123"])
+        }
+    }
+
     func testEmptyPreviewDoesNotCreateLegacyDirectory() throws {
         let missing = try folder().appendingPathComponent("missing", isDirectory: true)
         let preview = try MigrationPreview(source: .legacy(missing), existing: empty)

@@ -584,6 +584,29 @@ final class RobloxLauncherTests: XCTestCase {
         }
     }
 
+    func testOfficialLaunchRejectsPreviousAndUnverifiedPlayerPIDs() {
+        let existing: Set<Int32> = [101, 102]
+        XCTAssertFalse(ParallelRobloxLauncher.canTrackOfficialLaunch(pid: 101, previousPIDs: existing, startedAt: 99))
+        XCTAssertFalse(ParallelRobloxLauncher.canTrackOfficialLaunch(pid: 103, previousPIDs: existing, startedAt: nil))
+        XCTAssertFalse(ParallelRobloxLauncher.canTrackOfficialLaunch(pid: -1, previousPIDs: existing, startedAt: 99))
+        XCTAssertTrue(ParallelRobloxLauncher.canTrackOfficialLaunch(pid: 103, previousPIDs: existing, startedAt: 99))
+    }
+
+    func testStaleCleanupLeavesLinkedRecordAlone() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let other = root.appendingPathComponent("Other")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        let sentinel = Data("unrelated".utf8)
+        let record = other.appendingPathComponent("Process.json")
+        try sentinel.write(to: record)
+        let id = UUID()
+        try FileManager.default.createSymbolicLink(at: root.appendingPathComponent(id.uuidString), withDestinationURL: other)
+        let launcher = ParallelRobloxLauncher(instancesRoot: root)
+        await launcher.removeStaleCopies()
+        XCTAssertEqual(try Data(contentsOf: record), sentinel)
+    }
+
     func testBatchStopClosesSeveralRecordedProcessesPromptly() async throws {
         struct TestProcessRecord: Codable {
             let processIdentifier: Int32
@@ -670,6 +693,32 @@ final class RobloxLauncherTests: XCTestCase {
         }
         XCTAssertTrue(processes.allSatisfy(\.isRunning))
 
+        // A second client using the same executable has no association with
+        // the selected process record. Stopping the batch must leave it alone.
+        let other = Process()
+        other.executableURL = processes[0].executableURL
+        let otherOutput = Pipe()
+        other.standardOutput = otherOutput
+        try other.run()
+        defer {
+            if other.isRunning { other.terminate() }
+            other.waitUntilExit()
+        }
+        XCTAssertEqual(otherOutput.fileHandleForReading.readData(ofLength: 6), Data("ready\n".utf8))
+
+        // A reused PID has a different start time. Leave it alone even if the
+        // executable path matches, then restore the real fixture record.
+        let recordURL = root.appendingPathComponent(accountIDs[0].uuidString).appendingPathComponent("Process.json")
+        let original = try Data(contentsOf: recordURL)
+        var stale = try XCTUnwrap(JSONSerialization.jsonObject(with: original) as? [String: Any])
+        stale["startedAtMicroseconds"] = 1
+        try JSONSerialization.data(withJSONObject: stale).write(to: recordURL)
+        let staleStopped = await launcher.stop(accountID: accountIDs[0])
+        XCTAssertFalse(staleStopped)
+        XCTAssertTrue(processes[0].isRunning)
+        XCTAssertTrue(other.isRunning)
+        try original.write(to: recordURL)
+
         let startedAt = Date()
         let stopped = await launcher.stop(accountIDs: accountIDs)
         let elapsed = Date().timeIntervalSince(startedAt)
@@ -677,11 +726,20 @@ final class RobloxLauncherTests: XCTestCase {
         XCTAssertEqual(stopped, Set(accountIDs))
         XCTAssertLessThan(elapsed, 5)
         XCTAssertTrue(unrelated.isRunning)
+        XCTAssertTrue(other.isRunning)
         for process in processes { process.waitUntilExit() }
         XCTAssertTrue(processes.allSatisfy { !$0.isRunning })
     }
 
     func testRecoversReplacementProcessForManagedCopy() async throws {
+        try await verifyManagedHandoff(pollBeforeStop: true)
+    }
+
+    func testStopRevalidatesManagedHandoffBeforeFirstPoll() async throws {
+        try await verifyManagedHandoff(pollBeforeStop: false)
+    }
+
+    private func verifyManagedHandoff(pollBeforeStop: Bool) async throws {
         struct TestProcessRecord: Codable { let processIdentifier: Int32; let applicationPath: String }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("ram-handoff-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -706,12 +764,15 @@ final class RobloxLauncherTests: XCTestCase {
         let record = TestProcessRecord(processIdentifier: Int32.max, applicationPath: app.standardizedFileURL.path)
         try JSONEncoder().encode(record).write(to: accountRoot.appendingPathComponent("Process.json"))
         let launcher = ParallelRobloxLauncher(instancesRoot: root)
-        let running = await launcher.runningAccountIDs(from: [accountID])
-        XCTAssertEqual(running, [accountID])
-        let updated = try JSONDecoder().decode(TestProcessRecord.self, from: Data(contentsOf: accountRoot.appendingPathComponent("Process.json")))
-        XCTAssertEqual(updated.processIdentifier, process.processIdentifier)
+        if pollBeforeStop {
+            let running = await launcher.runningAccountIDs(from: [accountID])
+            XCTAssertEqual(running, [accountID])
+            let updated = try JSONDecoder().decode(TestProcessRecord.self, from: Data(contentsOf: accountRoot.appendingPathComponent("Process.json")))
+            XCTAssertEqual(updated.processIdentifier, process.processIdentifier)
+        }
         let stopped = await launcher.stop(accountID: accountID)
         XCTAssertTrue(stopped)
+        XCTAssertFalse(process.isRunning)
     }
 
     func testCancelledRetryStopsBeforeManagedProcessStarts() async throws {
