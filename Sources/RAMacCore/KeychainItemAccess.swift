@@ -3,13 +3,13 @@ import Security
 import XPC
 
 struct KeychainItemAccess {
-    static let sessionService = "com.intraducine.RobloxAccountManager.session"
-    static let notesService = "com.intraducine.RobloxAccountManager.profile-notes"
+    static let sessionService = "io.github.rchase999.RobloxAccountManager.session"
+    static let notesService = "io.github.rchase999.RobloxAccountManager.profile-notes"
     #if RAM_KEYCHAIN_FIXTURE
-    private static let helperID = "com.intraducine.RobloxAccountManager.Keychain.Fixture"
+    private static let helperID = "io.github.rchase999.RobloxAccountManager.Keychain.Fixture"
     var fixtureKeychain: URL?
     #else
-    private static let helperID = "com.intraducine.RobloxAccountManager.Keychain"
+    private static let helperID = "io.github.rchase999.RobloxAccountManager.Keychain"
     #endif
 
     let service: String

@@ -14,7 +14,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-project_label='Roblox Account Manager Project Release'
+project_label='Roblox Account Manager Community Release'
 identity=$(/usr/bin/security find-certificate -c "$project_label" -Z |
     /usr/bin/awk '/SHA-1 hash:/{ print tolower($3); exit }')
 certificate_sha256=$(/usr/bin/security find-certificate -c "$project_label" -p |
@@ -26,7 +26,7 @@ build=(swift build --scratch-path .build/keychain-fixture -c release --arch arm6
     -Xswiftc -DRAM_KEYCHAIN_FIXTURE)
 /usr/bin/xcrun "${build[@]}"
 binary_dir=$(/usr/bin/xcrun "${build[@]}" --show-bin-path)
-helper_id=com.intraducine.RobloxAccountManager.Keychain.Fixture
+helper_id=io.github.rchase999.RobloxAccountManager.Keychain.Fixture
 helper="$fixture_dir/$helper_id.xpc"
 /bin/mkdir -p "$helper/Contents/MacOS"
 /bin/cp packaging/KeychainService-Info.plist "$helper/Contents/Info.plist"
@@ -53,7 +53,7 @@ make_app() {
     /usr/bin/codesign --verify --deep --strict "$app"
 }
 
-installed="$fixture_dir/Roblox Account Manager.app"
+installed="$fixture_dir/Roblox Account Manager Community.app"
 incoming="$fixture_dir/Candidate.app"
 exe="$installed/Contents/MacOS/RobloxAccountManager"
 fixture_helper="Contents/XPCServices/$helper_id.xpc/Contents/MacOS/RAMKeychainService"

@@ -168,7 +168,9 @@ struct ContentView: View {
         }
         .task {
             if performsAutomaticChecks {
-                updater.checkIfNeeded()
+                if Bundle.main.object(forInfoDictionaryKey: "RAMReleasePublicKey") != nil {
+                    updater.checkIfNeeded()
+                }
                 await store.checkAccountsOnStartup()
             }
         }

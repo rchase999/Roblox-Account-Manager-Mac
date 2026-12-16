@@ -5,7 +5,7 @@ import XCTest
 
 final class SecretVaultTests: XCTestCase {
     func testKeychainRoundTrip() throws {
-        let service = "com.intraducine.RobloxAccountManager.tests.\(UUID().uuidString)"
+        let service = "io.github.rchase999.RobloxAccountManager.tests.\(UUID().uuidString)"
         let accountID = UUID()
         let vault = KeychainVault(service: service)
         defer { deleteAll(service: service) }
@@ -17,7 +17,7 @@ final class SecretVaultTests: XCTestCase {
     }
 
     func testSeveralAccountsUseOneKeychainItem() throws {
-        let service = "com.intraducine.RobloxAccountManager.tests.\(UUID().uuidString)"
+        let service = "io.github.rchase999.RobloxAccountManager.tests.\(UUID().uuidString)"
         let accountIDs = [UUID(), UUID(), UUID()]
         let vault = KeychainVault(service: service)
         defer { deleteAll(service: service) }
@@ -39,7 +39,7 @@ final class SecretVaultTests: XCTestCase {
     }
 
     func testEmptyPrivateServerLinksDoNotCreateAKeychainItem() throws {
-        let service = "com.intraducine.RobloxAccountManager.tests.\(UUID().uuidString)"
+        let service = "io.github.rchase999.RobloxAccountManager.tests.\(UUID().uuidString)"
         let vault = KeychainVault(service: service)
         defer { deleteAll(service: service) }
 
@@ -48,7 +48,7 @@ final class SecretVaultTests: XCTestCase {
     }
 
     func testProfileNotesUseTheirOwnKeychainContainer() throws {
-        let service = "com.intraducine.RobloxAccountManager.notes-tests.\(UUID().uuidString)"
+        let service = "io.github.rchase999.RobloxAccountManager.notes-tests.\(UUID().uuidString)"
         let accountID = UUID()
         let vault = KeychainProfileNoteVault(service: service)
         defer { deleteAll(service: service) }
@@ -62,7 +62,7 @@ final class SecretVaultTests: XCTestCase {
     }
 
     func testLegacyContainerMigratesIntoCurrentContainer() throws {
-        let service = "com.intraducine.RobloxAccountManager.tests.\(UUID().uuidString)"
+        let service = "io.github.rchase999.RobloxAccountManager.tests.\(UUID().uuidString)"
         let accountID = UUID()
         defer { deleteAll(service: service) }
         let legacy = try JSONSerialization.data(withJSONObject: [
@@ -85,7 +85,7 @@ final class SecretVaultTests: XCTestCase {
     }
 
     func testLegacyPerAccountItemMigratesIntoTheContainer() throws {
-        let service = "com.intraducine.RobloxAccountManager.tests.\(UUID().uuidString)"
+        let service = "io.github.rchase999.RobloxAccountManager.tests.\(UUID().uuidString)"
         let accountID = UUID()
         let vault = KeychainVault(service: service)
         defer { deleteAll(service: service) }

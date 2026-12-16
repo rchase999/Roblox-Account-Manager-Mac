@@ -136,7 +136,7 @@ struct RAMacApp: App {
             FeedbackView()
                 .dismissTextInputOnOutsideClick()
         }
-        .defaultSize(width: 860, height: 660)
+        .defaultSize(width: 540, height: 400)
 
         Window("Diagnostics and Backup", id: "diagnostics") {
             DiagnosticsView(store: store)

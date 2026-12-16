@@ -67,7 +67,7 @@ public final class KeychainVault: SecretVault, @unchecked Sendable {
     private let lock = NSLock()
     private var cachedSessions: [String: String]?
 
-    public init(service: String = "com.intraducine.RobloxAccountManager.session") {
+    public init(service: String = "io.github.rchase999.RobloxAccountManager.session") {
         access = KeychainItemAccess(service: service)
     }
 
@@ -232,7 +232,7 @@ public final class KeychainProfileNoteVault: ProfileNoteVault, @unchecked Sendab
     private let lock = NSLock()
     private var cachedNotes: [String: String]?
 
-    public init(service: String = "com.intraducine.RobloxAccountManager.profile-notes") {
+    public init(service: String = "io.github.rchase999.RobloxAccountManager.profile-notes") {
         access = KeychainItemAccess(service: service)
     }
 

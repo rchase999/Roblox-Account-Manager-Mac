@@ -2,7 +2,7 @@
 set -euo pipefail
 export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
-identity_label=${RAM_PROJECT_SIGNING_LABEL:-Roblox Account Manager Project Release}
+identity_label=${RAM_PROJECT_SIGNING_LABEL:-Roblox Account Manager Community Release}
 identity_organization="Roblox Account Manager for Mac"
 keychain_path=${RAM_PROJECT_SIGNING_KEYCHAIN:-}
 ram_device=""

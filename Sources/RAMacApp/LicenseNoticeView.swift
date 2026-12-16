@@ -33,7 +33,7 @@ struct LicenseNoticeView: View {
 
                 Section("Project and License") {
                     LabeledContent("Version", value: releaseVersion)
-                    Text("This app is based on Roblox Account Manager by ic3w0lf22 and its contributors. Roblox Corporation does not make or approve it. Roblox is a trademark of Roblox Corporation.")
+                    Text("Community is an independent fork of intraducine’s Mac port of Roblox Account Manager by ic3w0lf22 and contributors. Roblox Corporation does not make or approve it. Roblox is a trademark of Roblox Corporation.")
                     Text("GNU GPL version 3 lets you inspect, share, and change the source code. The software has no warranty.")
                 }
 

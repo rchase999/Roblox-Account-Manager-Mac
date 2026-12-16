@@ -4,7 +4,7 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
 script_dir=${0:A:h}
 project_dir=${script_dir:h}
-app_path="$project_dir/dist/Roblox Account Manager.app"
+app_path="$project_dir/dist/Roblox Account Manager Community.app"
 binary_path="$app_path/Contents/MacOS/RobloxAccountManager"
 smoke_dir=$(/usr/bin/mktemp -d /tmp/ramac-ui-smoke.XXXXXX)
 app_pid=""
@@ -31,7 +31,7 @@ actual_identifier=$(/usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$app
     print -u2 "The packaged version does not match VERSION."
     exit 1
 }
-[[ "$actual_identifier" == "com.intraducine.RobloxAccountManager" ]] || {
+[[ "$actual_identifier" == "io.github.rchase999.RobloxAccountManager" ]] || {
     print -u2 "The packaged bundle identifier is wrong."
     exit 1
 }

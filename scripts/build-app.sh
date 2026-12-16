@@ -4,8 +4,8 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
 script_dir=${0:A:h}
 project_dir=${script_dir:h}
-app_dir="$project_dir/dist/Roblox Account Manager.app"
-app_name="Roblox Account Manager.app"
+app_dir="$project_dir/dist/Roblox Account Manager Community.app"
+app_name="Roblox Account Manager Community.app"
 contents_dir="$app_dir/Contents"
 release_version=$(/usr/bin/tr -d '[:space:]' < "$project_dir/VERSION")
 if [[ ! "$release_version" =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]]; then
@@ -17,7 +17,7 @@ release_number=$(( ${version_parts[1]:-0} * 10000 + ${version_parts[2]:-0} * 100
 requires_update_pin=$(( release_number >= 10101 ))
 requires_project_certificate=$(( release_number >= 10102 ))
 expected_project_certificate_sha256=${RAM_EXPECTED_PROJECT_CERT_SHA256:-}
-project_signing_label=${RAM_PROJECT_SIGNING_LABEL:-Roblox Account Manager Project Release}
+project_signing_label=${RAM_PROJECT_SIGNING_LABEL:-Roblox Account Manager Community Release}
 allow_ad_hoc_build=${RAM_ALLOW_AD_HOC_BUILD:-0}
 
 if [[ "$allow_ad_hoc_build" != "0" && "$allow_ad_hoc_build" != "1" ]]; then
@@ -103,6 +103,10 @@ if [[ -z "$signing_identity" ]]; then
     signing_identity=-
 fi
 if [[ "$signing_identity" == "-" ]]; then
+    if [[ "$allow_ad_hoc_build" != "1" ]]; then
+        print -u2 "A project release requires a signing identity."
+        exit 1
+    fi
     print "Using an ad hoc signature for local verification. Do not publish this build."
 elif (( requires_project_certificate )); then
     print "Using the project-owned code-signing identity."
@@ -111,22 +115,23 @@ else
 fi
 
 if (( requires_project_certificate )) && [[ "$signing_identity" != "-" ]]; then
-    keychain_archive="$project_dir/packaging/KeychainService.xpc.zip"
-    expected_keychain_archive_sha256=136d4757e0ee4c04ffde1be5cd3fa13e039793e339e3171e7fc285b46c28c056
-    keychain_archive_sha256=$(/usr/bin/shasum -a 256 "$keychain_archive" | /usr/bin/awk '{ print $1 }')
-    if [[ "$keychain_archive_sha256" != "$expected_keychain_archive_sha256" ]]; then
-        print -u2 "The Keychain service changed. Its signature must stay the same across updates."
-        exit 1
-    fi
+    release_public_key=$(/usr/bin/xcrun swift "$script_dir/release-signature.swift" public-key)
+    /usr/libexec/PlistBuddy -c "Add :RAMReleasePublicKey string $release_public_key" "$contents_dir/Info.plist"
     keychain_certificate_sha1=${(L)signing_identity}
     if [[ ! "$keychain_certificate_sha1" =~ '^[a-f0-9]{40}$' ]]; then
         print -u2 "Use the approved certificate fingerprint as the release signing identity."
         exit 1
     fi
     xpc_dir="$contents_dir/XPCServices"
-    xpc_id=com.intraducine.RobloxAccountManager.Keychain
-    /bin/mkdir -p "$xpc_dir"
-    /usr/bin/ditto -x -k "$keychain_archive" "$xpc_dir"
+    xpc_id=io.github.rchase999.RobloxAccountManager.Keychain
+    helper="$xpc_dir/$xpc_id.xpc"
+    /bin/mkdir -p "$helper/Contents/MacOS"
+    /bin/cp packaging/KeychainService-Info.plist "$helper/Contents/Info.plist"
+    /usr/bin/xcrun clang -Os -fblocks -Wall -Wextra -Werror -Wno-deprecated-declarations \
+        -arch arm64 -arch x86_64 -mmacosx-version-min=13.0 \
+        "-DRAM_CERTIFICATE_SHA1=\"$keychain_certificate_sha1\"" -framework CoreFoundation -framework Security \
+        packaging/KeychainService.c -o "$helper/Contents/MacOS/RAMKeychainService"
+    /usr/bin/codesign --force --sign "$signing_identity" --options runtime --timestamp=none "$helper"
     /usr/bin/codesign --verify --strict --all-architectures \
         -R="identifier \"$xpc_id\" and certificate leaf = H\"$keychain_certificate_sha1\"" \
         "$xpc_dir/$xpc_id.xpc"

@@ -139,9 +139,9 @@ public enum SoftwareUpdateError: LocalizedError, Equatable {
 }
 
 public final class GitHubSoftwareUpdateService: NSObject, @unchecked Sendable {
-    public static let repository = "intraducine/Roblox-Account-Manager-Mac"
-    public static let applicationName = "Roblox Account Manager.app"
-    public static let bundleIdentifier = "com.intraducine.RobloxAccountManager"
+    public static let repository = "rchase999/Roblox-Account-Manager-Mac"
+    public static let applicationName = "Roblox Account Manager Community.app"
+    public static let bundleIdentifier = "io.github.rchase999.RobloxAccountManager"
 
     private static let releaseHistoryPageSize = 100
     private static let maximumReleaseHistoryPages = 10
@@ -151,9 +151,13 @@ public final class GitHubSoftwareUpdateService: NSObject, @unchecked Sendable {
     private static let maximumSignatureSize = 1_024
     private static let projectCertificateMigrationVersion = AppVersion("1.1.2")!
     private static let expectedProjectCertificateSHA256Key = "RAMExpectedProjectCertificateSHA256"
-    static let releaseSignaturePublicKey = Data(
-        base64Encoded: "BH6LL3N1YNpQjRTACAKLI9UELoIyysGzQlULU+wVmH1ze0iBShCFvhrpPcpfLGsNCOmkGrq6ZBErg8lCMb6ktww="
-    )!
+    // Project builds seal the fork's public update key inside the signed bundle.
+    static let releaseSignaturePublicKey: Data? = {
+        guard let encoded = Bundle.main.object(forInfoDictionaryKey: "RAMReleasePublicKey") as? String else {
+            return nil
+        }
+        return Data(base64Encoded: encoded)
+    }()
 
     private let session: URLSession
     private let redirectDelegate: SoftwareUpdateRedirectDelegate?
@@ -392,9 +396,9 @@ public final class GitHubSoftwareUpdateService: NSObject, @unchecked Sendable {
     static func verifyReleaseSignature(
         _ signature: Data,
         for archive: Data,
-        publicKey: Data = releaseSignaturePublicKey
+        publicKey: Data? = releaseSignaturePublicKey
     ) -> Bool {
-        guard let key = try? P256.Signing.PublicKey(x963Representation: publicKey),
+        guard let publicKey, let key = try? P256.Signing.PublicKey(x963Representation: publicKey),
               let signature = try? P256.Signing.ECDSASignature(derRepresentation: signature) else {
             return false
         }
@@ -655,8 +659,8 @@ public final class GitHubSoftwareUpdateService: NSObject, @unchecked Sendable {
 
 enum SoftwareUpdateKeychainAccessBridge {
     private static let protectedItems: [(service: String, account: String)] = [
-        ("com.intraducine.RobloxAccountManager.session", "sessions-v2"),
-        ("com.intraducine.RobloxAccountManager.profile-notes", "notes-v1")
+        ("io.github.rchase999.RobloxAccountManager.session", "sessions-v2"),
+        ("io.github.rchase999.RobloxAccountManager.profile-notes", "notes-v1")
     ]
 
     static func authorize(
@@ -672,7 +676,7 @@ enum SoftwareUpdateKeychainAccessBridge {
         var candidateApplication: SecTrustedApplication?
         // A path-based trusted application can change between validation and the ACL update.
         // Bind access to the validated code requirement instead.
-        let candidateStatus = "csreq://com.intraducine.RobloxAccountManager".withCString { description in
+        let candidateStatus = "csreq://io.github.rchase999.RobloxAccountManager".withCString { description in
             ramSecTrustedApplicationCreateFromRequirement(
                 description,
                 candidateRequirement,

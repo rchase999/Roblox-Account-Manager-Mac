@@ -9,62 +9,23 @@ final class FeedbackViewTests: XCTestCase {
         processor: "Apple silicon"
     )
 
-    func testEmbedURLIncludesOnlySelectedMetadata() throws {
-        let url = try XCTUnwrap(FeedbackConfiguration.embedURL(
-            formID: "abc123",
-            metadata: metadata,
-            includesAppVersion: true,
-            includesSystemInformation: false
-        ))
+    func testDraftUsesCommunityRepositoryAndOnlySelectedMetadata() throws {
+        let url = try XCTUnwrap(metadata.issueURL(includesAppVersion: true, includesSystemInformation: false))
+        XCTAssertEqual(url.scheme, "https")
+        XCTAssertEqual(url.host, "github.com")
+        XCTAssertEqual(url.path, "/rchase999/Roblox-Account-Manager-Mac/issues/new")
         let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
-        let values = Dictionary(uniqueKeysWithValues: (components.queryItems ?? []).map { ($0.name, $0.value) })
-
-        XCTAssertEqual(url.host, "tally.so")
-        XCTAssertEqual(url.path, "/embed/abc123")
-        XCTAssertEqual(values["app_version"]!, "Version 1.2.3 (123)")
-        XCTAssertFalse(values.keys.contains("system"))
-        XCTAssertEqual(values["hideTitle"]!, "1")
-        XCTAssertEqual(values["transparentBackground"]!, "1")
+        XCTAssertEqual(components.queryItems, [URLQueryItem(name: "body", value: "Version 1.2.3 (123)\n\n")])
     }
 
-    func testEmbedURLOmitsAllMetadataWhenUserClearsBothChoices() throws {
-        let url = try XCTUnwrap(FeedbackConfiguration.embedURL(
-            formID: "abc123",
-            metadata: metadata,
-            includesAppVersion: false,
-            includesSystemInformation: false
-        ))
+    func testDraftOmitsAllMetadataWhenBothOptionsAreOff() throws {
+        let url = try XCTUnwrap(metadata.issueURL(includesAppVersion: false, includesSystemInformation: false))
+        XCTAssertNil(url.query)
+    }
+
+    func testSystemInformationCanBeIncludedIndependently() throws {
+        let url = try XCTUnwrap(metadata.issueURL(includesAppVersion: false, includesSystemInformation: true))
         let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
-        let names = Set((components.queryItems ?? []).map(\.name))
-
-        XCTAssertFalse(names.contains("app_version"))
-        XCTAssertFalse(names.contains("system"))
-    }
-
-    func testPlaceholderFormIDDoesNotProduceAURL() {
-        XCTAssertNil(FeedbackConfiguration.embedURL(
-            formID: "TALLY_FORM_ID",
-            metadata: metadata,
-            includesAppVersion: true,
-            includesSystemInformation: true
-        ))
-    }
-
-    func testNavigationAllowsOnlySecureTallyPages() {
-        XCTAssertTrue(FeedbackBrowserModel.allowsMainFrameNavigation(
-            to: URL(string: "https://tally.so/embed/6867A5")
-        ))
-        XCTAssertFalse(FeedbackBrowserModel.allowsMainFrameNavigation(
-            to: URL(string: "http://tally.so/embed/6867A5")
-        ))
-        XCTAssertFalse(FeedbackBrowserModel.allowsMainFrameNavigation(
-            to: URL(string: "https://tally.so.example.com/embed/6867A5")
-        ))
-        XCTAssertFalse(FeedbackBrowserModel.allowsMainFrameNavigation(
-            to: URL(string: "https://tally.so/embed/another-form")
-        ))
-        XCTAssertFalse(FeedbackBrowserModel.allowsMainFrameNavigation(
-            to: URL(string: "https://tally.so/")
-        ))
+        XCTAssertEqual(components.queryItems, [URLQueryItem(name: "body", value: "macOS 15.6.1, Apple silicon\n\n")])
     }
 }

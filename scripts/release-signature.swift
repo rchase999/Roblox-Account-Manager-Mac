@@ -36,7 +36,7 @@ private func signingKeyURL() throws -> URL {
         throw ReleaseSignatureError.invalidKey
     }
     return applicationSupport
-        .appendingPathComponent("Roblox Account Manager", isDirectory: true)
+        .appendingPathComponent("Roblox Account Manager Community", isDirectory: true)
         .appendingPathComponent("Release Signing", isDirectory: true)
         .appendingPathComponent("p256-secure-enclave-v2.key", isDirectory: false)
 }

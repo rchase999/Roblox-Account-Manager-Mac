@@ -242,6 +242,10 @@ final class SoftwareUpdateController: ObservableObject {
     }
 
     func check() {
+        guard Bundle.main.object(forInfoDictionaryKey: "RAMReleasePublicKey") != nil else {
+            state = .failed("This local build uses manual updates. Build a newer version from the Community repository.")
+            return
+        }
         discardPreparedUpdate()
         state = .checking
         Task {

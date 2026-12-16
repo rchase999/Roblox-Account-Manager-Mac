@@ -4,7 +4,7 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
 script_dir=${0:A:h}
 project_dir=${script_dir:h}
-app_name="Roblox Account Manager.app"
+app_name="Roblox Account Manager Community.app"
 app_path="$project_dir/dist/$app_name"
 release_version=$(/usr/bin/tr -d '[:space:]' < "$project_dir/VERSION")
 if [[ ! "$release_version" =~ '^[0-9]+\.[0-9]+\.[0-9]+$' ]]; then
@@ -20,7 +20,7 @@ requires_bridge_base=$(( release_number == 10101 ))
 requires_update_pin=$(( release_number >= 10101 ))
 requires_project_certificate=$(( release_number >= 10102 ))
 expected_project_certificate_sha256=${RAM_EXPECTED_PROJECT_CERT_SHA256:-}
-project_signing_label=${RAM_PROJECT_SIGNING_LABEL:-Roblox Account Manager Project Release}
+project_signing_label=${RAM_PROJECT_SIGNING_LABEL:-Roblox Account Manager Community Release}
 bridge_base_app=${RAM_BRIDGE_BASE_APP:-}
 audit_dir=""
 
@@ -38,7 +38,7 @@ trap cleanup_audit_dir EXIT
 
 if (( requires_update_pin )); then
     project_certificate_pem=$(
-        /usr/bin/security find-certificate -c "$project_signing_label" -p 2>/dev/null
+        /usr/bin/security find-certificate -c "$project_signing_label" -p 2>/dev/null || true
     )
     if [[ -z "$project_certificate_pem" ]]; then
         print -u2 "The project signing certificate is missing."
@@ -76,7 +76,7 @@ if (( requires_bridge_base )); then
         -c "Print :CFBundleIdentifier" \
         "$bridge_base_app/Contents/Info.plist")
     if [[ "$bridge_base_version" != "1.1.0" \
-        || "$bridge_base_identifier" != "com.intraducine.RobloxAccountManager" ]]; then
+        || "$bridge_base_identifier" != "io.github.rchase999.RobloxAccountManager" ]]; then
         print -u2 "RAM_BRIDGE_BASE_APP must be the public version 1.1.0 app."
         exit 1
     fi

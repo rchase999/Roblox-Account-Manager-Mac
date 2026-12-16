@@ -3,7 +3,7 @@
 #include <string.h>
 #include <xpc/xpc.h>
 
-#define APP_ID "com.intraducine.RobloxAccountManager"
+#define APP_ID "io.github.rchase999.RobloxAccountManager"
 #define CLIENT_REQUIREMENT "identifier \"" APP_ID "\" and certificate leaf = H\"" RAM_CERTIFICATE_SHA1 "\" and info[RAMKeychainAccessVersion] = \"1\""
 
 static bool allowed_item(const char *service, const char *account) {

@@ -20,7 +20,7 @@ final class SoftwareUpdateServiceTests: XCTestCase {
     func testUpdateCheckFindsExactReleaseFiles() async throws {
         SoftwareUpdateURLProtocol.handler = { request in
             XCTAssertEqual(request.url?.host, "api.github.com")
-            XCTAssertEqual(request.url?.path, "/repos/intraducine/Roblox-Account-Manager-Mac/releases")
+            XCTAssertEqual(request.url?.path, "/repos/rchase999/Roblox-Account-Manager-Mac/releases")
             XCTAssertEqual(
                 request.value(forHTTPHeaderField: "User-Agent"),
                 "Roblox-Account-Manager-Mac/1.1.2"
@@ -60,7 +60,7 @@ final class SoftwareUpdateServiceTests: XCTestCase {
 
     func testReleaseHistoryListsOnlyFinalProjectReleasesNewestFirst() async throws {
         SoftwareUpdateURLProtocol.handler = { request in
-            XCTAssertEqual(request.url?.path, "/repos/intraducine/Roblox-Account-Manager-Mac/releases")
+            XCTAssertEqual(request.url?.path, "/repos/rchase999/Roblox-Account-Manager-Mac/releases")
             let components = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)
             XCTAssertEqual(components?.queryItems?.first(where: { $0.name == "per_page" })?.value, "100")
             XCTAssertEqual(components?.queryItems?.first(where: { $0.name == "page" })?.value, "1")
@@ -140,6 +140,9 @@ final class SoftwareUpdateServiceTests: XCTestCase {
         let archive = Data("official archive".utf8)
         let signature = try privateKey.signature(for: archive).derRepresentation
 
+        XCTAssertFalse(GitHubSoftwareUpdateService.verifyReleaseSignature(
+            signature, for: archive, publicKey: nil
+        ))
         XCTAssertTrue(GitHubSoftwareUpdateService.verifyReleaseSignature(
             signature,
             for: archive,
@@ -225,7 +228,7 @@ final class SoftwareUpdateServiceTests: XCTestCase {
     func testCurrentApplicationMetadataMustRemainInsideItsValidSignature() throws {
         let workspace = FileManager.default.temporaryDirectory
             .appendingPathComponent("RAMac-Signed-App-Test-\(UUID().uuidString)", isDirectory: true)
-        let applicationURL = workspace.appendingPathComponent("Roblox Account Manager.app", isDirectory: true)
+        let applicationURL = workspace.appendingPathComponent("Roblox Account Manager Community.app", isDirectory: true)
         let contentsURL = applicationURL.appendingPathComponent("Contents", isDirectory: true)
         let executableURL = contentsURL.appendingPathComponent("MacOS/TestApp")
         let infoURL = contentsURL.appendingPathComponent("Info.plist")
@@ -241,7 +244,7 @@ final class SoftwareUpdateServiceTests: XCTestCase {
             ofItemAtPath: executableURL.path
         )
         let info: [String: Any] = [
-            "CFBundleIdentifier": "com.intraducine.RobloxAccountManager",
+            "CFBundleIdentifier": "io.github.rchase999.RobloxAccountManager",
             "CFBundleExecutable": "TestApp",
             "CFBundlePackageType": "APPL",
             "CFBundleShortVersionString": "1.1.1",
@@ -265,7 +268,7 @@ final class SoftwareUpdateServiceTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["RAM_RUN_KEYCHAIN_BRIDGE_INTEGRATION"] == "1" else {
             throw XCTSkip("Set RAM_RUN_KEYCHAIN_BRIDGE_INTEGRATION=1 for the macOS Keychain ACL test.")
         }
-        let service = "com.intraducine.RobloxAccountManager.update-bridge-tests.\(UUID().uuidString)"
+        let service = "io.github.rchase999.RobloxAccountManager.update-bridge-tests.\(UUID().uuidString)"
         let account = "temporary-item"
         let secret = "temporary-bridge-secret"
         let query: [String: Any] = [
@@ -452,7 +455,7 @@ final class SoftwareUpdateServiceTests: XCTestCase {
         let sourceVersion = try XCTUnwrap(Self.bundleVersion(at: URL(fileURLWithPath: sourcePath)))
         let workspace = FileManager.default.temporaryDirectory
             .appendingPathComponent("RAMac-Live-Update-Test-\(UUID().uuidString)", isDirectory: true)
-        let currentURL = workspace.appendingPathComponent("Roblox Account Manager.app", isDirectory: true)
+        let currentURL = workspace.appendingPathComponent("Roblox Account Manager Community.app", isDirectory: true)
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: URL(fileURLWithPath: sourcePath), to: currentURL)
         defer { try? FileManager.default.removeItem(at: workspace) }
@@ -505,7 +508,7 @@ final class SoftwareUpdateServiceTests: XCTestCase {
         let currentURL = URL(fileURLWithPath: currentPath, isDirectory: true)
         let candidateURL = URL(fileURLWithPath: candidatePath, isDirectory: true)
         let assetURL = URL(
-            string: "https://github.com/intraducine/Roblox-Account-Manager-Mac/releases/download/v1.1.2/test"
+            string: "https://github.com/rchase999/Roblox-Account-Manager-Mac/releases/download/v1.1.2/test"
         )!
         let asset = SoftwareUpdateAsset(
             name: "test",
@@ -518,7 +521,7 @@ final class SoftwareUpdateServiceTests: XCTestCase {
             title: "Signing bridge test",
             notes: "",
             pageURL: URL(
-                string: "https://github.com/intraducine/Roblox-Account-Manager-Mac/releases/tag/v1.1.2"
+                string: "https://github.com/rchase999/Roblox-Account-Manager-Mac/releases/tag/v1.1.2"
             )!,
             publishedAt: nil,
             archive: asset,
@@ -536,7 +539,7 @@ final class SoftwareUpdateServiceTests: XCTestCase {
         let workspace = FileManager.default.temporaryDirectory
             .appendingPathComponent("RAMac-Wrong-Signer-Test-\(UUID().uuidString)", isDirectory: true)
         let wrongSignerURL = workspace.appendingPathComponent(
-            "Roblox Account Manager.app",
+            "Roblox Account Manager Community.app",
             isDirectory: true
         )
         try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
@@ -574,12 +577,12 @@ final class SoftwareUpdateServiceTests: XCTestCase {
         let archiveName = "Roblox-Account-Manager-for-Mac-\(version).zip"
         let digest = String(repeating: "a", count: 64)
         let releasePageURL = pageURL
-            ?? "https://github.com/intraducine/Roblox-Account-Manager-Mac/releases/tag/v\(version)"
+            ?? "https://github.com/rchase999/Roblox-Account-Manager-Mac/releases/tag/v\(version)"
         let signatureAsset = includeSignature ? """
             ,
             {
               "name": "\(archiveName).sig",
-              "browser_download_url": "https://github.com/intraducine/Roblox-Account-Manager-Mac/releases/download/v\(version)/\(archiveName).sig",
+              "browser_download_url": "https://github.com/rchase999/Roblox-Account-Manager-Mac/releases/download/v\(version)/\(archiveName).sig",
               "size": 72,
               "digest": "sha256:\(digest)",
               "state": "uploaded"
@@ -597,14 +600,14 @@ final class SoftwareUpdateServiceTests: XCTestCase {
           "assets": [
             {
               "name": "\(archiveName)",
-              "browser_download_url": "https://github.com/intraducine/Roblox-Account-Manager-Mac/releases/download/v\(version)/\(archiveName)",
+              "browser_download_url": "https://github.com/rchase999/Roblox-Account-Manager-Mac/releases/download/v\(version)/\(archiveName)",
               "size": 100,
               "digest": "sha256:\(digest)",
               "state": "uploaded"
             },
             {
               "name": "\(archiveName).sha256",
-              "browser_download_url": "https://github.com/intraducine/Roblox-Account-Manager-Mac/releases/download/v\(version)/\(archiveName).sha256",
+              "browser_download_url": "https://github.com/rchase999/Roblox-Account-Manager-Mac/releases/download/v\(version)/\(archiveName).sha256",
               "size": 90,
               "digest": "sha256:\(digest)",
               "state": "uploaded"
@@ -662,7 +665,7 @@ final class SoftwareUpdateServiceTests: XCTestCase {
         let workspaceURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("RAMac-Installer-Test-\(UUID().uuidString)", isDirectory: true)
         let currentURL = workspaceURL.appendingPathComponent(
-            "Roblox Account Manager.app",
+            "Roblox Account Manager Community.app",
             isDirectory: true
         )
         let preparedURL = workspaceURL.appendingPathComponent("Prepared.app", isDirectory: true)
@@ -671,7 +674,7 @@ final class SoftwareUpdateServiceTests: XCTestCase {
         try Data("current".utf8).write(to: currentURL.appendingPathComponent("marker"))
         try Data("candidate".utf8).write(to: preparedURL.appendingPathComponent("marker"))
         let assetURL = URL(
-            string: "https://github.com/intraducine/Roblox-Account-Manager-Mac/releases/download/v1.1.2/test"
+            string: "https://github.com/rchase999/Roblox-Account-Manager-Mac/releases/download/v1.1.2/test"
         )!
         let asset = SoftwareUpdateAsset(
             name: "test",

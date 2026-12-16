@@ -276,7 +276,7 @@ public actor ParallelRobloxLauncher {
     public static let officialApplicationURL = URL(fileURLWithPath: "/Applications/Roblox.app", isDirectory: true)
     public static let officialTeamIdentifier = "2CFABCH843"
     public static let officialCodeRequirement = #"identifier "com.roblox.RobloxPlayer" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "2CFABCH843""#
-    public static let parallelBundleIdentifier = "com.intraducine.RobloxAccountManager.player"
+    public static let parallelBundleIdentifier = "io.github.rchase999.RobloxAccountManager.player"
     public static let preparationVersion = 5
     public static let unmodifiedPreparationVersion = 1
     static let managedLaunchArguments = ["-www.roblox.com", ""]
@@ -313,9 +313,7 @@ public actor ParallelRobloxLauncher {
         if let instancesRoot {
             self.instancesRoot = instancesRoot
         } else {
-            let applicationSupport = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            self.instancesRoot = applicationSupport
-                .appendingPathComponent("Roblox Account Manager", isDirectory: true)
+            self.instancesRoot = AccountRepository.defaultDataDirectory(fileManager: fileManager)
                 .appendingPathComponent("Instances", isDirectory: true)
         }
     }

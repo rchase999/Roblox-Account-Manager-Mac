@@ -91,7 +91,7 @@ public final class AccountRepository: @unchecked Sendable {
 
     public static func defaultDataDirectory(fileManager: FileManager = .default) -> URL {
         let root = fileManager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        return root.appendingPathComponent("Roblox Account Manager", isDirectory: true)
+        return root.appendingPathComponent("Roblox Account Manager Community", isDirectory: true)
     }
 
     private func scrubLegacyNotesFromBackup() throws {
