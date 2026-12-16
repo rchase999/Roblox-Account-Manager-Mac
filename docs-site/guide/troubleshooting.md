@@ -22,11 +22,13 @@ Open **Tools > Launch Defaults** and select **Open Accessibility Settings**. Tur
 
 ## A server or friend cannot be joined
 
+If a Launch Set shows **Private server missing**, [choose a replacement](./launch-settings#replace-a-missing-server). When resuming, the public fallback switch starts off. A failed or incomplete connection check requires **Recheck** before launching the affected account.
+
 The server may be full or closed, or an account may not have access. Refresh the server or player list and try again. To join a friend, select an account shown under **Visible to these accounts**. If you still cannot join, open the friend’s profile with that account and check whether Roblox lets you join there.
 
 ## An update cannot be installed
 
-The local 1.5.0 candidate uses manual updates. [Build a new copy](../development) to update it. For project-signed releases, check [Community releases](https://github.com/rchase999/Roblox-Account-Manager-Mac/releases) if the manager cannot install an update.
+The local 1.6.0 candidate uses manual updates. [Build a new copy](../development) to update it. For project-signed releases, check [Community releases](https://github.com/rchase999/Roblox-Account-Manager-Mac/releases) if the manager cannot install an update.
 
 ## Keychain asks for access
 

@@ -8,7 +8,9 @@ A normal backup contains account details, groups, recent games, favorites, and L
 
 To include private links saved in account settings or Launch Sets, select **Export with Private Links…** and confirm. Anyone with a private link may be able to join its server, so share the backup only with someone you trust. The backup does not include the saved private-server list. You may need to add those servers again.
 
-In a normal backup, a Launch Set that used a private link is saved with **Let Roblox choose** instead. Check its server choice after importing.
+A normal 1.6 backup flags each Launch Set game that needs a replacement server. It omits the private link and local server ID. A local server ID cannot transfer even when you opt into private links. [Replace the missing server](./launch-settings#replace-a-missing-server) before launching that account.
+
+Older versions may ignore this warning. If an earlier backup already replaced a private choice with public matchmaking, Community cannot recover that choice. Check the review and correct the set before launching.
 
 ## Export a backup
 
@@ -18,11 +20,11 @@ Backup JSON is unencrypted. Anyone who receives a copy can read its contents. Re
 
 ## Import profiles or a backup
 
-Community 1.5 uses your existing Community 1.4 library. For the original manager, each Mac user should open Community under their own macOS login.
+Community 1.6 uses your existing Community 1.4 or 1.5 library. For the original manager, each Mac user should open Community under their own macOS login.
 
 1. Select **Check v1.3** to preview the current user's original library. If you have a JSON backup, select **Choose Backup…** and choose a file up to 10 MB. If neither source is available, use **Add Account**.
 2. Review new, matching, and conflicting accounts. Community compares Roblox user IDs and shows your current details on the left. For each conflict choose **Keep Community** (the default) or **Use Incoming**. Local sign-ins, notes, existing saved server choices, and existing Launch Sets stay in place.
-3. Only select **Import private server links into Keychain** for a backup you trust. Confirm any skipped links or unsupported server references. **Review server choices before launching.** Roblox may choose a public server. Edit an existing Launch Set directly to change its server.
+3. Only select **Import private server links into Keychain** for a backup you trust. Confirm any skipped links or missing server choices. Check each profile’s saved server separately. If you skip a Launch Set link, the affected game will need a new server choice. Reimporting preserves existing sets.
 4. Select **Cancel** to leave your library unchanged or **Import** to save. Community leaves the source files untouched, even if it uses a recovery copy.
 5. Review the accounts needing attention and [reconnect each new profile](./accounts#check-a-sign-in). **Cancel Checks** stops the checks and keeps the saved import.
 

@@ -8,7 +8,7 @@ You need macOS 13 or later and Roblox installed at `/Applications/Roblox.app`. T
 
 ## Install the manager
 
-Community 1.5.0 is a local candidate. [Build it from source](../development) on the `feature/1.5.0` branch. A project-signed 1.5.0 download is still pending.
+Community 1.6.0 is a local candidate. [Build it from source](../development) on the `feature/1.6.0` branch. Project signing and signed upgrade checks are pending.
 
 For a published build, download the ZIP from [Community releases](https://github.com/rchase999/Roblox-Account-Manager-Mac/releases), extract it, and move **Roblox Account Manager Community.app** to Applications.
 
@@ -16,7 +16,7 @@ If macOS says the app is damaged, download it again from the [latest release](ht
 
 ## Add an account
 
-Already using Community 1.4? Your profiles use the same library. To bring over profiles from the original manager or a backup, [preview the import](./backup#import-profiles-or-a-backup) under each person's Mac login.
+Already using Community 1.4 or 1.5? Open 1.6 under the same Mac login to use your existing library. To bring over profiles from the original manager or a backup, [preview the import](./backup#import-profiles-or-a-backup) under each person's Mac login.
 
 1. Select **Add Account**.
 2. Use **Sign In on Roblox** and sign in on the Roblox page.
@@ -44,6 +44,8 @@ Check the Player status in the sidebar. If an update is required, let everyone f
 To open Roblox without joining a game, select **Open Roblox App** or **Open Roblox Apps**. Use **Stop** for one managed client. For the official Player, Community checks the tracked process and its start time before closing it. **Stop All** disconnects managed games, so finish playing first.
 
 If **Stop All** cannot confirm shutdown, check for remaining managed windows and close them normally. If an official Player was started by an older version, Community leaves it unmanaged because the old record has no start time. Quit it manually when you finish playing.
+
+For a saved setup, [review a Launch Set](./launch-settings#review-a-saved-launch) before opening any accounts. The Accounts window fits at 800 × 520 points. In a narrow window, controls stack and toolbar buttons show icons. Hover for labels or use **Tools**.
 
 ## Update the manager
 

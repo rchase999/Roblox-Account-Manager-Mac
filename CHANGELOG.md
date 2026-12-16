@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.6.0 Community local candidate (unreleased)
+
+Review saved launches and resumed sessions before starting Roblox.
+
+### What changed
+
+- Check each account’s game, server, graphics, sound and window position. Launch only the ready accounts and leave active games running. Changed destinations or readiness require another confirmation.
+- Public fallback starts off. If you enable it, only accounts that cannot fit in the previous public server or whose server is gone switch to matchmaking. Incomplete checks require a recheck.
+- New backups flag missing private servers in Launch Sets. Choose a replacement once or save it in the set. Older backups may already show public matchmaking.
+- Resize Accounts to 800 × 520 points. Long reviews scroll while the launch and cancel buttons stay visible.
+- This local candidate uses manual updates. Project signing and signed upgrade checks are pending.
+
+### Review and privacy
+
+- Saved and pinned Launch Sets show a review even when every account is ready. Retrying a failed saved launch reviews only eligible failed accounts.
+- Private sessions stay out of public fallback. A missing private server blocks that account until you choose a replacement. Normal backups omit private links and local server IDs.
+- The review hides legacy private server labels that older versions stored as game names. Earlier versions may ignore the new missing-server flag.
+
 ## 1.5.0 Community local candidate (unreleased)
 
 Preview saved profiles, reconnect accounts, and check Roblox Player before launching.

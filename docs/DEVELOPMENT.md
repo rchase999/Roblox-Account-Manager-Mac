@@ -5,19 +5,21 @@ Requires macOS 13 or later and Xcode with the macOS 26 SDK or newer. The app use
 ## Build
 
 ```sh
-git clone --branch feature/1.5.0 https://github.com/rchase999/Roblox-Account-Manager-Mac.git
+git clone --branch feature/1.6.0 https://github.com/rchase999/Roblox-Account-Manager-Mac.git
 cd Roblox-Account-Manager-Mac
 swift test --parallel
 RAM_ALLOW_AD_HOC_BUILD=1 ./scripts/build-app.sh
 open "dist/Roblox Account Manager Community.app"
 ```
 
-The local candidate is 1.5.0 (`VERSION`), build 150 (`packaging/Info.plist`). Ad hoc builds use manual updates. A new signature may require renewed Keychain access or another sign-in. For a local signing identity, set `RAM_SIGNING_IDENTITY`. Project-signed builds also need `RAM_EXPECTED_PROJECT_CERT_SHA256`.
+The local candidate is 1.6.0 (`VERSION`), build 160 (`packaging/Info.plist`). Ad hoc builds use manual updates. A new signature may require renewed Keychain access or another sign-in. For a local signing identity, set `RAM_SIGNING_IDENTITY`. Project-signed builds also need `RAM_EXPECTED_PROJECT_CERT_SHA256`.
 
 ## Checks
 
 ```sh
 swift test --parallel
+swift test --filter 'LaunchReviewTests|AccountStoreBatchTests|MigrationPreviewTests|MetadataArchiveTests|MetadataImportTransactionTests|AccountReconnectTests|RobloxLauncherTests'
+RAM_RUN_WINDOWED_LAYOUT_TESTS=1 swift test --filter WindowedLayoutTests
 swift build -Xswiftc -strict-concurrency=complete -Xswiftc -warn-concurrency
 swift build -c release
 for script in scripts/*.sh; do zsh -n "$script" || exit 1; done
@@ -29,14 +31,17 @@ git diff --check
 
 The smoke test replaces the app in `dist` with an ad hoc-signed build and uses empty temporary storage. Preserve any signed build first. Release packages must use the project signing identity.
 
-### 1.5.0 upgrade checks
+### 1.5.0 to 1.6.0 upgrade checks
 
 Run the full suite and smoke test in a logged-in macOS desktop session with an unlocked test Keychain. Record any skipped or environment-dependent failures separately. Use synthetic profiles in separate macOS users, one with an existing Community library.
 
 1. Preview v1.3 data, cancel, then import twice. Verify each user's original source bytes, existing notes and sign-ins, local profile choices, and Launch Set assignments. Check recovery after interrupted saves with `swift test --filter MetadataImportTransactionTests`.
 2. Check wrong identities, retries and cancelled requests with `swift test --filter AccountReconnectTests`. Confirm that the other user's profiles never appear.
 3. Verify that an outdated Player and an active game prevent an update from starting automatically. Confirm that changing the selection clears a pending launch retry. Reserve a live sign-in and game launch for an approved test account with a current Player and no active game to interrupt.
-4. Verify signed Keychain continuity and the signed update path before publication. The local candidate alone cannot establish either result.
+4. Open an existing 1.5 library in 1.6. Confirm profile and Launch Set assignments. Round-trip a standard backup and check that missing private choices survive without links or local IDs. Verify an explicitly public choice stays public. An older backup that already lost private intent cannot recover it.
+5. Review a mixed set, a pinned set and a resumed session with mock accounts. Check missing servers, inactive sign-ins and already running clients. Cancel, retry, change access and capacity during confirmation, and verify that only approved accounts start. Public fallback starts off, excludes private sessions and requires a conclusive capacity or availability check. Repeat direct launch, Game Library, website and friend flows.
+6. Resize Accounts through 800 × 520, 900 × 600 and 1024 × 700 points and back. Check the editor, long lists, keyboard navigation, Escape, Return and VoiceOver labels. The opt-in window tests use synthetic data. For rendered views, set `RAM_WINDOW_LAYOUT_SNAPSHOTS` to an empty directory when running them.
+7. Before publication, verify project signing, Keychain continuity and a signed 1.5 to 1.6 update and rollback. These checks remain pending for the local candidate. Older builds may ignore the missing-server flag after rollback.
 
 ## Release
 

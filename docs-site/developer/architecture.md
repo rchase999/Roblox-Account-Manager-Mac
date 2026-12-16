@@ -17,6 +17,8 @@ The app is a native macOS application built with Swift Package Manager. The pack
 
 `AccountStore` connects the interface to the core services. `ParallelRobloxLauncher` checks the installed Player version before launch with `openUpdater: false`. Only an explicit updater request can open the installer after a running-client check. The sidebar status is independent of failed-launch recovery. Selection changes invalidate pending retries.
 
+Saved launches and resumes use `AccountStore.evaluateReview` for both preview and confirmation. `LaunchReview` holds the display rows. The store retains the request and verifies the account list, destinations, settings and placements before execution. A changed review needs a new approval. A stale or canceled approval cannot launch the replacement request.
+
 `AccountRepository` stores account metadata. `KeychainVault` stores sign-ins and private server links. `KeychainProfileNoteVault` stores notes separately. Treat session values, tickets, private server links, and notes as private. Do not add them to logs, diagnostics, analytics, or normal backups.
 
 `RobloxAPIRedirectPolicy` restricts Roblox API redirects to the original HTTPS host and standard port. The ticket request checks the response status before accepting a ticket. For the official client, Stop checks the recorded process identifier, start time and bundle before requesting termination.
@@ -34,7 +36,7 @@ Related tests are in `Tests/RAMacAppTests` and `Tests/RAMacCoreTests`.
 
 `MigrationPreview` reads the current user's original metadata or a selected backup, then checks the source again before import. `MetadataArchiveService` matches Roblox user IDs and remaps Launch Set assignments. `MetadataImportTransaction` locks the destination, rechecks the saved revision and stages the four metadata files and their backups. A journal records checksums and an optional receipt for a Keychain write. Recovery runs before the repositories load. The journal contains no private links or sign-ins.
 
-`PrivateMetadataFile` stages new files with owner-only access before replacement. Import resolves source groups into fixed Launch Set membership. Existing local sets keep dynamic group selection. Saved game fields keep only recognized numeric place IDs.
+`PrivateMetadataFile` stages new files with owner-only access before replacement. Import resolves source groups into fixed Launch Set membership. Existing local sets keep dynamic group selection. Saved game fields keep only recognized numeric place IDs. `LaunchSet` and `LaunchSetGame` use `needsServerSelection` when a private choice cannot transfer. The flag defaults to false in older files.
 
 `SoftwareUpdateService` validates downloaded updates and supports backup and restore. Ad hoc builds use manual updates. Release packaging requires a certificate fingerprint from an independent, trusted release record. See [signing and release checks](../development#release).
 

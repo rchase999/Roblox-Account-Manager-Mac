@@ -110,3 +110,14 @@ swift test --filter 'AccountStoreBatchTests|AccountReconnectTests|RobloxLauncher
 - Update the guides, changelog and release notes with fallback behavior, old backup limits and repair steps. Keep the installed app unchanged during development. Treat project signing, Keychain continuity and signed upgrade and rollback testing from the [audit checklist](SECURITY-AUDIT-1.5.0.md) as outstanding release checks. Use an approved test identity for a live launch only when it cannot interrupt an active game.
 
 **Guard** — Keep local ad hoc builds out of public distribution. If live or signed verification is unavailable, record exactly what remains unverified. No automatic migration of another Mac user's data, cloud sync, background launches or changes to Roblox Player are proposed.
+
+### Verification record · 2026-12-16 · 1.6.0 build 160
+
+**363 of 373 unique tests passed across two Mac logins, including the opt-in window tests.** Ten opt-in tests were skipped (five live Player, three signing or update, two live window). No failures remain unresolved.
+
+- The initial parallel run had six environment failures. Five Keychain tests returned `-25308`, and the temporary Probe app failed to launch with `OSLaunchdErrorDomain` code 125. A serial run excluding those six had 357 passes, 10 skips and zero failures.
+- All six passed on the logged-in desktop under a second Mac login. With isolated data, that login also repeated 20 recovery, 21 reconnect and import, 20 launch review and four window tests successfully. The packaged app opened its main window with temporary storage.
+- Resize checks covered 800 × 520 through 1120 × 720 points and back, a 420-point detail panel and a 540 × 280 parent window. Synthetic Return requested review and Escape canceled it. Full keyboard traversal and VoiceOver remain unverified.
+- Native, universal and strict concurrency builds passed, along with SDK, release policy, shell syntax and documentation checks. The archive checksum, extracted file comparison and ad hoc signatures passed. Warnings remain for legacy Keychain APIs, AppKit actor isolation, a Foundation link key path and Xcode’s Intel build and debug module paths.
+
+This candidate is for local use only. Project signing, a signed upgrade from 1.5, rollback, Keychain continuity across signed builds and live gameplay remain unverified.
